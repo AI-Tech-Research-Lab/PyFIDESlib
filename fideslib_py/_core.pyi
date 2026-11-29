@@ -4,7 +4,7 @@ Python bindings for FIDESlib (CKKS on GPU, interoperable with OpenFHE)
 from __future__ import annotations
 import numpy
 import typing
-__all__: list[str] = ['ADVANCEDSHE', 'BINARY', 'CCParams', 'CKKSDataType', 'COMPLEX', 'Ciphertext', 'CryptoContext', 'FHE', 'FIXEDAUTO', 'FIXEDMANUAL', 'FLEXIBLEAUTO', 'FLEXIBLEAUTOEXT', 'GAUSSIAN', 'GenCryptoContext', 'GetChebyshevCoefficients', 'GetGPUMemoryPoolStats', 'HEStd_128_classic', 'HEStd_128_quantum', 'HEStd_192_classic', 'HEStd_192_quantum', 'HEStd_256_classic', 'HEStd_256_quantum', 'HEStd_NotSet', 'HYBRID', 'JSON', 'KEYSWITCH', 'KeyPair', 'KeySwitchTechnique', 'LEVELEDSHE', 'MULTIPARTY', 'PKE', 'PKESchemeFeature', 'PRE', 'Plaintext', 'PrivateKey', 'PublicKey', 'REAL', 'SCHEMESWITCH', 'SPARSE_ENCAPSULATED', 'SPARSE_TERNARY', 'ScalingTechnique', 'SecretKeyDist', 'SecurityLevel', 'SerType', 'SerializeToFile', 'SeriesPowers', 'UNIFORM_TERNARY', 'accumulate_rotation_indices', 'convolution_rotation_indices']
+__all__: list[str] = ['ADVANCEDSHE', 'BINARY', 'CCParams', 'CKKSDataType', 'COMPLEX', 'Ciphertext', 'CryptoContext', 'FHE', 'FIXEDAUTO', 'FIXEDMANUAL', 'FLEXIBLEAUTO', 'FLEXIBLEAUTOEXT', 'GAUSSIAN', 'GenCryptoContext', 'GetChebyshevCoefficients', 'GetGPUMemoryPoolStats', 'HEStd_128_classic', 'HEStd_128_quantum', 'HEStd_192_classic', 'HEStd_192_quantum', 'HEStd_256_classic', 'HEStd_256_quantum', 'HEStd_NotSet', 'HYBRID', 'JSON', 'KEYSWITCH', 'KeyPair', 'KeySwitchTechnique', 'LEVELEDSHE', 'MULTIPARTY', 'NvtxLifetimesEnabled', 'PKE', 'PKESchemeFeature', 'PRE', 'Plaintext', 'PrivateKey', 'PublicKey', 'REAL', 'SCHEMESWITCH', 'SPARSE_ENCAPSULATED', 'SPARSE_TERNARY', 'ScalingTechnique', 'SecretKeyDist', 'SecurityLevel', 'SerType', 'SerializeToFile', 'SeriesPowers', 'UNIFORM_TERNARY', 'accumulate_rotation_indices', 'convolution_rotation_indices']
 class PKESchemeFeature:
     """
     Members:
@@ -724,6 +724,10 @@ def GetChebyshevCoefficients(func: typing.Callable, a: float, b: float, degree: 
     """
 def GetGPUMemoryPoolStats(device: int = 0) -> dict:
     ...
+def NvtxLifetimesEnabled() -> bool:
+    """
+    Whether FIDESlib draws NVTX memory timelines (FIDESLIB_NVTX_LIFETIMES at startup).
+    """
 def SerializeToFile(filename: str, ciphertext: Ciphertext, sertype: SerType = SerType.BINARY) -> bool:
     """
     Serialize the current CPU/GPU ciphertext value, including its context, without a secret key.

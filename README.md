@@ -410,3 +410,24 @@ now, and `Pin*()` (the bootstrap cache has no `Pin*()`). Things to know:
 To move one ciphertext by hand: `ct.Offload()` / `ct.Reload()` / `ct.IsOffloaded()`.
 
 Each cache has its own test, `tests/test_{rotation_key,plaintext,ciphertext,bootstrap}_cache.py --all`.
+
+## Profiling with Nsight Systems
+
+FIDESlib marks its functions with NVTX ranges. It can also draw memory timelines in Nsight Systems:
+one row per object kind (`N x Plaintext - X.XX MB`, ciphertexts, keys, the context) and a
+`FIDESlibPool` row for its memory pool. Every object creation, destruction and resize then
+re-sums the footprint of all live objects of that kind. That costs host time even without a
+profiler attached, so the timelines are off by default. Turn them on for a profiling run:
+
+```bash
+FIDESLIB_NVTX_LIFETIMES=1 nsys profile --trace=cuda,nvtx python my_script.py
+```
+
+FIDESlib reads the variable once, when the process starts using it. `1`, `true`, `on` and `yes`
+(any case) enable the timelines. `fhe.NvtxLifetimesEnabled()` reports the setting. Function
+ranges and the cache counters (`Get*CacheResidentBytes()`, `GetDeviceObjectCounts()`) work
+the same either way.
+
+Loading and releasing 32 plaintexts (logN=17, 4 limbs, H100) takes the same 4.2 ms with tracking
+off whether 424 or 2,183 plaintexts are already resident. With tracking on, it takes 6.2 ms
+and 16.6 ms.

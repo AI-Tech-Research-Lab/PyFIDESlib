@@ -397,6 +397,11 @@ PYBIND11_MODULE(_core, m) {
 		return result;
 	}, py::arg("device") = 0);
 
+	// NVTX memory timelines (Nsight Systems) cost host time per live object, so FIDESlib draws them
+	// only when FIDESLIB_NVTX_LIFETIMES=1 is set before the process starts. Read once.
+	m.def("NvtxLifetimesEnabled", &FIDESlib::CudaNvtxLifetimesEnabled,
+	      "Whether FIDESlib draws NVTX memory timelines (FIDESLIB_NVTX_LIFETIMES at startup).");
+
 	// ---- Enums ----
 
 	py::enum_<PKESchemeFeature>(m, "PKESchemeFeature")

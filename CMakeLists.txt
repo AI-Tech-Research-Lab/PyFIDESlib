@@ -21,8 +21,9 @@ endif ()
 if (NOT DEFINED FIDESLIB_GIT_TAG)
     # FIDESlib 2.2.0 / patched OpenFHE 1.6.1, with FE functional bootstrapping, VRAM caches and the
     # OpenFHE EvalSum family; standard and FE functional bootstrapping can share a slot count;
-    # CKKS plaintext encoding finishes on the GPU by default (SetGPUPlaintextEncoding).
-    set(FIDESLIB_GIT_TAG "75f538ecf1aff103e1269f22e52990ab258eaa03")
+    # CKKS plaintext encoding finishes on the GPU by default (SetGPUPlaintextEncoding); NVTX memory
+    # timelines are opt-in (FIDESLIB_NVTX_LIFETIMES).
+    set(FIDESLIB_GIT_TAG "426a95908ab6a113d6c5099ecb06999b4bf0f56e")
 endif ()
 
 # Library only: skip FIDESlib's own test/benchmark suites (and their gtest/benchmark fetches).
