@@ -23,8 +23,9 @@ if (NOT DEFINED FIDESLIB_GIT_TAG)
     # OpenFHE EvalSum family; standard and FE functional bootstrapping can share a slot count;
     # CKKS plaintext encoding finishes on the GPU by default (SetGPUPlaintextEncoding); NVTX memory
     # timelines are opt-in (FIDESLIB_NVTX_LIFETIMES); device ciphertext copies are ordered on the GPU
-    # instead of blocking the host.
-    set(FIDESLIB_GIT_TAG "749ae50d3c8479f5fbd15b6dbae4cd0380c9bdd7")
+    # instead of blocking the host. FIDESLIB_DISABLE_SLAB_POOL selects CUDA's allocator directly,
+    # and fatal CUDA checks exit with a nonzero status.
+    set(FIDESLIB_GIT_TAG "322492f8b5ac85b4357fe630ec84c16baa0845e0")
 endif ()
 
 # Library only: skip FIDESlib's own test/benchmark suites (and their gtest/benchmark fetches).
