@@ -431,3 +431,10 @@ the same either way.
 Loading and releasing 32 plaintexts (logN=17, 4 limbs, H100) takes the same 4.2 ms with tracking
 off whether 424 or 2,183 plaintexts are already resident. With tracking on, it takes 6.2 ms
 and 16.6 ms.
+
+## Python and native GPU benchmarks
+
+Run `python3 benchmark/run.py` to build both backends and write comparable Markdown
+and JSON reports for half and full packing at logN 16 and 17. Add `--trace` to measure host/device copies
+with no concurrent compute kernel during a cache miss. See [benchmark usage and
+measurement definitions](benchmark/README.md).

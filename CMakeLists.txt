@@ -66,3 +66,8 @@ set_target_properties(_core PROPERTIES
     BUILD_RPATH "/usr/local/cuda/lib64"
     INSTALL_RPATH "/usr/local/cuda/lib64"
 )
+
+# Built explicitly by benchmark/run.py alongside the matching Python module.
+add_executable(fides_benchmark EXCLUDE_FROM_ALL benchmark/native.cpp)
+target_compile_definitions(fides_benchmark PRIVATE MULTI_GPU NCCL RCCL)
+target_link_libraries(fides_benchmark PRIVATE fideslib OpenMP::OpenMP_CXX CUDA::cudart)

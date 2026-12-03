@@ -14,3 +14,6 @@ __pycache__/
 # compiled test helpers
 tests/tools/gpu_spin
 build-mgpu/
+
+# generated machine-specific benchmark reports
+benchmark/results/
