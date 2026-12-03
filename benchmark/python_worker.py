@@ -10,22 +10,23 @@ import fideslib_py as fhe
 
 def main():
     group = sys.argv[1]
-    log_n, slots, depth, b0, b1, first, scaling, digits, warmup, repeats = map(int, sys.argv[2:])
-    leveled = group in ("leveled", "trace", "key_trace")
+    log_n, slots, depth, b0, b1, first, scaling, digits, warmup, repeats = map(int, sys.argv[2:12])
+    level, dist = int(sys.argv[12]), sys.argv[13]
+    memory = group in ("memory", "trace")
+    leveled = memory or group in ("leveled", "key_trace")
     fe = group in ("fe_fbt", "fe_fbt_trace")
-    coeff = [0, .5, 0, 0, 0, .125]
     p = fhe.CCParams()
-    p.SetSecurityLevel(fhe.HEStd_NotSet)
     p.SetRingDim(1 << log_n)
     p.SetBatchSize(slots)
     p.SetMultiplicativeDepth(depth)
-    p.SetFirstModSize(first)
-    p.SetScalingModSize(scaling)
-    p.SetNumLargeDigits(digits)
-    p.SetSecretKeyDist(fhe.SPARSE_ENCAPSULATED if fe else fhe.UNIFORM_TERNARY)
-    p.SetScalingTechnique(fhe.FLEXIBLEAUTO)
-    p.SetKeySwitchTechnique(fhe.HYBRID)
-    p.SetCKKSDataType(fhe.REAL)
+    if first:
+        p.SetFirstModSize(first)
+    if scaling:
+        p.SetScalingModSize(scaling)
+    if digits:
+        p.SetNumLargeDigits(digits)
+    if dist != "default":
+        p.SetSecretKeyDist(fhe.SecretKeyDist.__members__[dist])
     p.SetDevices([0])
     cc = fhe.GenCryptoContext(p)
     for feature in (fhe.PKE, fhe.KEYSWITCH, fhe.LEVELEDSHE, fhe.ADVANCEDSHE, fhe.FHE):
@@ -37,18 +38,22 @@ def main():
     keys = cc.KeyGen()
     cc.EvalMultKeyGen(keys.secretKey)
     cc.SetRotationKeyCache(1 << 40)
-    if leveled:
+    if leveled and not memory:
         cc.EvalRotateKeyGen(keys.secretKey, [1, 2])
-    else:
+    elif not leveled:
         cc.SetBootstrapCache(1 << 40)
         cc.EvalBootstrapKeyGen(keys.secretKey, slots)
     cc.LoadContext(keys.publicKey)
-    level = 0 if leveled else depth - (b1 + 1 if fe else 1)
     x = [(i % 31 - 15) / 64 for i in range(slots)]
     y = [(i % 19 + 1) / 64 for i in range(slots)]
 
-    def encrypt(values):
-        return cc.Encrypt(keys.publicKey, cc.MakeCKKSPackedPlaintext(values, 1, level, slots))
+    def encrypt(values, input_level=level):
+        # OpenFHE's default FLEXIBLEAUTOEXT has an extra top modulus.
+        pt = cc.MakeCKKSPackedPlaintext(values, 1, input_level + 1, slots)
+        ct = cc.Encrypt(keys.publicKey, pt)
+        if (ct.GetLevel(), ct.GetNoiseScaleDeg()) != (input_level, 1):
+            raise RuntimeError(f"unexpected ciphertext state at requested level {input_level}")
+        return ct
 
     a = encrypt(x)
     size = cc.GetCiphertextCacheResidentBytes()
@@ -75,15 +80,16 @@ def main():
                     raise RuntimeError("offload left the ciphertext resident")
                 if name == "reload_wait" and (a.IsOffloaded() or b.IsOffloaded()):
                     raise RuntimeError("reload left an operand offloaded")
-                if not leveled and out.GetLevel() >= a.GetLevel():
-                    raise RuntimeError("bootstrap did not restore levels")
+                if not leveled and (out.GetLevel(), out.GetNoiseScaleDeg()) != refreshed_state:
+                    raise RuntimeError(f"{name}: unexpected bootstrap output state")
                 pt = cc.Decrypt(keys.secretKey, out)
                 pt.SetLength(slots)
                 values = pt.GetRealPackedValue()
                 diffs = [abs(values[j] - expected[j]) for j in range(slots)]
                 if not all(math.isfinite(e) and e <= 1e-3 for e in diffs):
                     raise ValueError(f"{name} failed accuracy check (max error {max(diffs)})")
-                print("SAMPLE", name, (submitted-start)/1e6, (end-start)/1e6, max(diffs))
+                print("SAMPLE", name, (submitted-start)/1e6, (end-start)/1e6, max(diffs),
+                      out.GetLevel(), out.GetNoiseScaleDeg())
             del out
 
     def ready():
@@ -106,36 +112,38 @@ def main():
         def add():
             return cc.EvalAdd(a, b)
 
-        measure("add", ready, add, sums)
-        measure("mult", ready, lambda: cc.EvalMult(a, b), [v*w for v, w in zip(x, y)])
-        def rotate():
-            return cc.EvalRotate(a, 1)
+        if memory:
+            measure("add", ready, add, sums)
+        else:
+            measure("mult", ready, lambda: cc.EvalMult(a, b), [v*w for v, w in zip(x, y)])
+            def rotate():
+                return cc.EvalRotate(a, 1)
 
-        rotate()  # Bring +1 into the initially empty key cache.
-        key_bytes = cc.GetRotationKeyCacheResidentBytes()
-        if key_bytes <= 0:
-            raise RuntimeError("missing rotation-key cache accounting")
-        cc.SetRotationKeyCache(key_bytes)
-        print("KEY_BYTES", key_bytes)
+            rotate()  # Bring +1 into the initially empty key cache.
+            key_bytes = cc.GetRotationKeyCacheResidentBytes()
+            if key_bytes <= 0:
+                raise RuntimeError("missing rotation-key cache accounting")
+            cc.SetRotationKeyCache(key_bytes)
+            print("KEY_BYTES", key_bytes)
 
-        def resident_key():
-            if a.IsOffloaded() or not cc.IsRotationKeyResident(1):
-                raise RuntimeError("expected resident input and +1 key")
+            def resident_key():
+                if a.IsOffloaded() or not cc.IsRotationKeyResident(1):
+                    raise RuntimeError("expected resident input and +1 key")
 
-        def missing_key():
-            cc.EvalRotate(a, 2)
-            if a.IsOffloaded() or cc.IsRotationKeyResident(1) or not cc.IsRotationKeyResident(2):
-                raise RuntimeError("expected resident input and an evicted +1 key")
+            def missing_key():
+                cc.EvalRotate(a, 2)
+                if a.IsOffloaded() or cc.IsRotationKeyResident(1) or not cc.IsRotationKeyResident(2):
+                    raise RuntimeError("expected resident input and an evicted +1 key")
 
-        expected = x[1:] + x[:1]
-        measure("rotate", resident_key, rotate, expected)
-        if group == "key_trace":
-            missing_key()
-            trace(rotate)
+            expected = x[1:] + x[:1]
+            measure("rotate", resident_key, rotate, expected)
+            if group == "key_trace":
+                missing_key()
+                trace(rotate)
+                resident_key()
+                return
+            measure("rotate_cold_key", missing_key, rotate, expected)
             resident_key()
-            return
-        measure("rotate_cold_key", missing_key, rotate, expected)
-        resident_key()
         if size <= 0:
             raise RuntimeError("missing cache accounting")
         cc.SetCiphertextCache(3 * size)
@@ -162,22 +170,36 @@ def main():
             trace(add)
             return
 
-        measure("add_cold_operand", cold, add, sums)
-        measure("mult_cold_operand", cold, lambda: cc.EvalMult(a, b), [v*w for v, w in zip(x, y)])
-        measure("rotate_cold_operand", cold, rotate, expected)
-        measure("reload_wait", cold, reload_pair, x)
-        measure("offload", a.Reload, offload, x)
+        if memory:
+            measure("add_cold_operand", cold, add, sums)
+            measure("reload_wait", cold, reload_pair, x)
+            measure("offload", a.Reload, offload, x)
+        else:
+            measure("mult_cold_operand", cold, lambda: cc.EvalMult(a, b), [v*w for v, w in zip(x, y)])
+            measure("rotate_cold_operand", cold, rotate, expected)
     else:
+        degree = int(sys.argv[14])
+        if fe:
+            coeff = [0.] * (degree + 1)
+            coeff[1] = .5
+            coeff[degree] += .125
+
         def bootstrap():
             return cc.EvalFEFuncBootstrap(a, coeff) if fe else cc.EvalBootstrap(a)
 
-        expected = [math.cos(math.pi*v) + .25*math.cos(5*math.pi*v) for v in x] if fe else x
+        expected = [math.cos(math.pi*v) + .25*math.cos(degree*math.pi*v) for v in x] if fe else x
 
         def material():
             return cc.GetRotationKeyCacheResidentBytes(), cc.GetBootstrapCacheResidentBytes()
 
-        bootstrap()
+        # A standard BTS always targets the same output state, even for an
+        # input earlier in the chain than that output. Prime with a depleted input.
+        primed = bootstrap() if fe or level == depth - 1 else cc.EvalBootstrap(encrypt(x, depth - 1))
         cc.Synchronize()
+        refreshed_state = (primed.GetLevel(), primed.GetNoiseScaleDeg())
+        if not fe and refreshed_state[0] >= depth - 1:
+            raise RuntimeError("bootstrap did not restore the depleted reference input")
+        del primed
         resident = material()
         if min(resident) <= 0:
             raise RuntimeError(f"{group}: missing resident bootstrap keys or matrices: {resident}")

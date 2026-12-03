@@ -14,25 +14,27 @@ using Ct = Ciphertext<DCRTPoly>;
 using Clock = std::chrono::steady_clock;
 
 int main(int argc, char** argv) try {
-    if (argc != 12) throw std::invalid_argument("Run via benchmark/run.py");
+    if (argc != 15) throw std::invalid_argument("Run via benchmark/run.py");
     const std::string group = argv[1];
     const int log_n = std::stoi(argv[2]), slots = std::stoi(argv[3]), depth = std::stoi(argv[4]);
     const std::vector<uint32_t> budget{uint32_t(std::stoul(argv[5])), uint32_t(std::stoul(argv[6]))};
     const int warmup = std::stoi(argv[10]), repeats = std::stoi(argv[11]);
-    const bool leveled = (group == "leveled" || group == "trace" || group == "key_trace"), fe = group == "fe_fbt" || group == "fe_fbt_trace";
-    const std::vector<std::complex<double>> coeff{0, .5, 0, 0, 0, .125};
+    const int level = std::stoi(argv[12]);
+    const std::string dist = argv[13];
+    const bool memory = group == "memory" || group == "trace";
+    const bool leveled = memory || group == "leveled" || group == "key_trace";
+    const bool fe = group == "fe_fbt" || group == "fe_fbt_trace";
     CCParams<CryptoContextCKKSRNS> p;
-    p.SetSecurityLevel(HEStd_NotSet);
     p.SetRingDim(1u << log_n);
     p.SetBatchSize(slots);
     p.SetMultiplicativeDepth(depth);
-    p.SetFirstModSize(std::stoi(argv[7]));
-    p.SetScalingModSize(std::stoi(argv[8]));
-    p.SetNumLargeDigits(std::stoi(argv[9]));
-    p.SetSecretKeyDist(fe ? SPARSE_ENCAPSULATED : UNIFORM_TERNARY);
-    p.SetScalingTechnique(FLEXIBLEAUTO);
-    p.SetKeySwitchTechnique(HYBRID);
-    p.SetCKKSDataType(REAL);
+    if (int first = std::stoi(argv[7])) p.SetFirstModSize(first);
+    if (int scaling = std::stoi(argv[8])) p.SetScalingModSize(scaling);
+    if (int digits = std::stoi(argv[9])) p.SetNumLargeDigits(digits);
+    if (dist == "SPARSE_ENCAPSULATED") p.SetSecretKeyDist(SPARSE_ENCAPSULATED);
+    else if (dist == "SPARSE_TERNARY") p.SetSecretKeyDist(SPARSE_TERNARY);
+    else if (dist == "UNIFORM_TERNARY") p.SetSecretKeyDist(UNIFORM_TERNARY);
+    else if (dist != "default") throw std::invalid_argument("unsupported secret_key_dist");
     p.SetDevices({0});
     auto cc = GenCryptoContext(p);
     for (auto feature : {PKE, KEYSWITCH, LEVELEDSHE, ADVANCEDSHE, FHE}) cc->Enable(feature);
@@ -41,10 +43,10 @@ int main(int argc, char** argv) try {
     auto keys = cc->KeyGen();
     cc->EvalMultKeyGen(keys.secretKey);
     cc->SetRotationKeyCache(size_t{1} << 40);
-    if (leveled) {
+    if (leveled && !memory) {
         cc->EvalRotateKeyGen(keys.secretKey, {1, 2});
     }
-    else {
+    else if (!leveled) {
         cc->SetBootstrapCache(size_t{1} << 40);
         cc->EvalBootstrapKeyGen(keys.secretKey, slots);
     }
@@ -52,24 +54,28 @@ int main(int argc, char** argv) try {
     char bus[32];
     if (cudaDeviceGetPCIBusId(bus, sizeof(bus), 0) != cudaSuccess) throw std::runtime_error("GPU identification failed");
     std::cout << "PCI " << bus << '\n';
-    const int level = leveled ? 0 : depth - (fe ? budget[1] + 1 : 1);
     std::vector<double> x(slots), y(slots);
     for (int i = 0; i < slots; ++i) {
         x[i] = ((i % 31) - 15) / 64.;
         y[i] = ((i % 19) + 1) / 64.;
     }
-    auto encrypt = [&](const auto& values) {
-        auto pt = cc->MakeCKKSPackedPlaintext(values, 1, level, nullptr, slots);
-        return cc->Encrypt(keys.publicKey, pt);
+    auto encrypt = [&](const auto& values, int input_level) {
+        // FLEXIBLEAUTOEXT has an extra top modulus in the OpenFHE encoding chain.
+        auto pt = cc->MakeCKKSPackedPlaintext(values, 1, input_level + 1, nullptr, slots);
+        auto ct = cc->Encrypt(keys.publicKey, pt);
+        if (ct->GetLevel() != size_t(input_level) || ct->GetNoiseScaleDeg() != 1)
+            throw std::runtime_error("unexpected ciphertext state at requested level " + std::to_string(input_level));
+        return ct;
     };
-    auto a = encrypt(x);
+    auto a = encrypt(x, level);
     auto bytes = cc->GetCiphertextCacheResidentBytes();
-    auto b = leveled ? encrypt(y) : Ct{};
+    auto b = leveled ? encrypt(y, level) : Ct{};
     std::cout << std::setprecision(15);
     auto material = [&] {
         return std::pair{cc->GetRotationKeyCacheResidentBytes(), cc->GetBootstrapCacheResidentBytes()};
     };
     decltype(material()) resident{};
+    std::pair<size_t, size_t> refreshed_state;
     auto measure = [&](const std::string& name, auto prepare, auto operation, auto expected) {
         for (int i = -warmup; i < repeats; ++i) {
             prepare();
@@ -90,8 +96,8 @@ int main(int argc, char** argv) try {
                 throw std::runtime_error("offload left the ciphertext resident");
             if (name == "reload_wait" && (a->IsOffloaded() || b->IsOffloaded()))
                 throw std::runtime_error("reload left an operand offloaded");
-            if (!leveled && out->GetLevel() >= a->GetLevel())
-                throw std::runtime_error("bootstrap did not restore levels");
+            if (!leveled && std::pair{out->GetLevel(), out->GetNoiseScaleDeg()} != refreshed_state)
+                throw std::runtime_error(name + ": unexpected bootstrap output state");
             Plaintext pt;
             if (!cc->Decrypt(keys.secretKey, out, &pt).isValid) throw std::runtime_error("decrypt failed");
             pt->SetLength(slots);
@@ -105,7 +111,7 @@ int main(int argc, char** argv) try {
             if (error > 1e-3) throw std::runtime_error(name + " failed accuracy check: " + std::to_string(error));
             using Ms = std::chrono::duration<double, std::milli>;
             std::cout << "SAMPLE " << name << ' ' << Ms(submitted-start).count() << ' '
-                      << Ms(end-start).count() << ' ' << error << '\n';
+                      << Ms(end-start).count() << ' ' << error << ' ' << out->GetLevel() << ' ' << out->GetNoiseScaleDeg() << '\n';
         }
     };
     auto trace = [&](auto operation) {
@@ -119,37 +125,40 @@ int main(int argc, char** argv) try {
     auto sum = [&](int j) { return x[j] + y[j]; };
     auto add = [&] { return cc->EvalAdd(a, b); };
     if (leveled) {
-        measure("add", ready, add, sum);
-        measure("mult", ready, [&] { return cc->EvalMult(a, b); }, [&](int j) { return x[j]*y[j]; });
         auto rotate = [&] { return cc->EvalRotate(a, 1); };
-        rotate();  // Bring +1 into the initially empty key cache.
-        auto key_bytes = cc->GetRotationKeyCacheResidentBytes();
-        if (!key_bytes) throw std::runtime_error("missing rotation-key cache accounting");
-        cc->SetRotationKeyCache(key_bytes);
-        std::cout << "KEY_BYTES " << key_bytes << '\n';
-        auto resident_key = [&] {
-            if (a->IsOffloaded() || !cc->IsRotationKeyResident(1))
-                throw std::runtime_error("expected resident input and +1 key");
-        };
-        auto missing_key = [&] {
-            cc->EvalRotate(a, 2);
-            if (a->IsOffloaded() || cc->IsRotationKeyResident(1) || !cc->IsRotationKeyResident(2))
-                throw std::runtime_error("expected resident input and an evicted +1 key");
-        };
         auto shifted = [&](int j) { return x[(j+1)%slots]; };
-        measure("rotate", resident_key, rotate, shifted);
-        if (group == "key_trace") {
-            missing_key();
-            trace(rotate);
+        if (memory) {
+            measure("add", ready, add, sum);
+        } else {
+            measure("mult", ready, [&] { return cc->EvalMult(a, b); }, [&](int j) { return x[j]*y[j]; });
+            rotate();  // Bring +1 into the initially empty key cache.
+            auto key_bytes = cc->GetRotationKeyCacheResidentBytes();
+            if (!key_bytes) throw std::runtime_error("missing rotation-key cache accounting");
+            cc->SetRotationKeyCache(key_bytes);
+            std::cout << "KEY_BYTES " << key_bytes << '\n';
+            auto resident_key = [&] {
+                if (a->IsOffloaded() || !cc->IsRotationKeyResident(1))
+                    throw std::runtime_error("expected resident input and +1 key");
+            };
+            auto missing_key = [&] {
+                cc->EvalRotate(a, 2);
+                if (a->IsOffloaded() || cc->IsRotationKeyResident(1) || !cc->IsRotationKeyResident(2))
+                    throw std::runtime_error("expected resident input and an evicted +1 key");
+            };
+            measure("rotate", resident_key, rotate, shifted);
+            if (group == "key_trace") {
+                missing_key();
+                trace(rotate);
+                resident_key();
+                return 0;
+            }
+            measure("rotate_cold_key", missing_key, rotate, shifted);
             resident_key();
-            return 0;
         }
-        measure("rotate_cold_key", missing_key, rotate, shifted);
-        resident_key();
         if (!bytes) throw std::runtime_error("missing cache accounting");
         cc->SetCiphertextCache(3 * bytes);
         std::vector<Ct> fillers;
-        for (int i = 0; i < 3; ++i) fillers.push_back(encrypt(y));
+        for (int i = 0; i < 3; ++i) fillers.push_back(encrypt(y, level));
         auto cold = [&] {
             for (auto& f : fillers) cc->EvalAdd(f, f);
             if (!a->IsOffloaded() || !b->IsOffloaded()) throw std::runtime_error("expected cache eviction");
@@ -160,20 +169,34 @@ int main(int argc, char** argv) try {
             trace(add);
             return 0;
         }
-        measure("add_cold_operand", cold, add, sum);
-        measure("mult_cold_operand", cold, [&] { return cc->EvalMult(a, b); }, [&](int j) { return x[j]*y[j]; });
-        measure("rotate_cold_operand", cold, rotate, shifted);
-        measure("reload_wait", cold, [&] { a->Reload(); b->Reload(); return a; }, [&](int j) { return x[j]; });
-        // Validate the offloaded value after the timer (Decrypt implicitly reloads).
-        measure("offload", [&] { a->Reload(); }, [&] { a->Offload(); return a; }, [&](int j) { return x[j]; });
+        if (memory) {
+            measure("add_cold_operand", cold, add, sum);
+            measure("reload_wait", cold, [&] { a->Reload(); b->Reload(); return a; }, [&](int j) { return x[j]; });
+            measure("offload", [&] { a->Reload(); }, [&] { a->Offload(); return a; }, [&](int j) { return x[j]; });
+        } else {
+            measure("mult_cold_operand", cold, [&] { return cc->EvalMult(a, b); }, [&](int j) { return x[j]*y[j]; });
+            measure("rotate_cold_operand", cold, rotate, shifted);
+        }
     } else {
+        const int degree = std::stoi(argv[14]);
+        std::vector<std::complex<double>> coeff;
+        if (fe) {
+            coeff.resize(degree + 1);
+            coeff.at(1) = .5;
+            coeff.at(degree) += .125;
+        }
         auto bootstrap = [&] { return fe ? cc->EvalFEFuncBootstrap(a, coeff) : cc->EvalBootstrap(a); };
         auto expected = [&](int j) {
             double t = std::numbers::pi * x[j];
-            return fe ? std::cos(t) + .25 * std::cos(5*t) : x[j];
+            return fe ? std::cos(t) + .25 * std::cos(degree*t) : x[j];
         };
-        bootstrap();
-        cc->Synchronize();
+        {
+            auto primed = fe || level == depth - 1 ? bootstrap() : cc->EvalBootstrap(encrypt(x, depth - 1));
+            cc->Synchronize();
+            refreshed_state = {primed->GetLevel(), primed->GetNoiseScaleDeg()};
+            if (!fe && refreshed_state.first >= size_t(depth - 1))
+                throw std::runtime_error("bootstrap did not restore the depleted reference input");
+        }
         resident = material();
         if (!resident.first || !resident.second) throw std::runtime_error("missing resident bootstrap keys or matrices");
         std::cout << "BOOT_BYTES " << resident.first << ' ' << resident.second << '\n';

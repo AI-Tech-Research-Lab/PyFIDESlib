@@ -21,19 +21,38 @@ N/2 real slots and half packing uses N/4. Both backends fill every active slot.
 | 16 | 16,384 | 32,768 |
 | 17 | 32,768 | 65,536 |
 
-The HEStd_NotSet presets use explicit parameters without a security estimate.
-The leveled context uses depth 6. Standard and functional bootstrap use depth 24
-and the FIDESlib API default transform budgets [5, 4]. Both presets record the
-budgets explicitly so each report identifies the parameters used.
-Both backends use HYBRID, FLEXIBLEAUTO and REAL. The standard
-and leveled contexts use UNIFORM_TERNARY, FE uses SPARSE_ENCAPSULATED. Add a custom
-profile by copying a preset and passing `--profile path/to/file.json` (repeatable).
-A preset can select one or both modes with `packings`, or specify a fixed `slots` count.
-Bootstrap key setup at logN 17 can require tens of GiB of RAM and VRAM.
+Each TOML preset uses the largest multiplicative depth accepted by the pinned
+OpenFHE build at its default `HEStd_128_classic` setting for that ring, modulus
+sizes and HYBRID digit count. All use `SPARSE_ENCAPSULATED` keys. OpenFHE
+supplies the remaining CKKS defaults, including FLEXIBLEAUTOEXT, HYBRID and REAL.
+
+| Preset | First / scaling modulus (bits) | HYBRID digits | mult_depth | Standard bootstrap, rotate and mult | FE-FBT |
+|---|---:|---|---:|---|---|
+| `logn16_digits3` | 60 / 59 | 3 | 20 | 19, 15, 12 | 14, 10, 7 |
+| `logn16_digits7` | 56 / 55 | 7 | 26 | 25, 19, 15, 12 | 14, 10, 7 |
+| `logn17` | 60 / 59 | 3 | 43 | 42, 38, 35 | 37, 33, 30 |
+
+`at_levels` lists actual input ciphertext `GetLevel()` values. Larger numbers
+mean more of the chain has been consumed. The workers encrypt independent inputs at each requested level and
+check their level and scale degree before timing. FLEXIBLEAUTOEXT adds a top
+modulus, so the OpenFHE **plaintext encoding level** used here is the requested
+FIDESlib GPU ciphertext level plus one.
+
+Copy a preset and pass `--profile path/to/file.toml` (repeatable) to change the
+levels or HE parameters. `secret_key_dist` accepts `SPARSE_ENCAPSULATED`,
+`SPARSE_TERNARY` or `UNIFORM_TERNARY`. Omitting the distribution, either modulus
+size or the large-digit count leaves that choice to OpenFHE. FE-FBT requires
+the first modulus to be one bit larger than the scaling modulus on this backend.
+A preset can select one or both modes with `packings`, or specify a fixed
+`slots` count. Bootstrap key setup at logN 17 can require tens of GiB of RAM
+and VRAM.
 
 ## Reading each profile
 
-The operation tables place cold variants directly under their resident operation.
+Each preset and packing has one table. Add, cold add, reload and offload appear
+first. The remaining rows are ordered by decreasing input `GetLevel()`, with
+names such as `lvl_19_mult`, `lvl_19_mult_cold_operand` and `lvl_14_fe_fbt`.
+Each cold variant appears directly under its resident operation or its other cold variant.
 **cold_operand** means the required input ciphertexts start in host RAM.
 **cold_key** means the input stays in VRAM while the evaluation material starts
 in host RAM. For rotate this is the +1 key. For bootstrap and FE-FBT it includes
@@ -44,16 +63,28 @@ operation and backend. For a shorter leveled-only run use `--memory-only`.
 
 ## Workloads and timing
 
-- Add and multiply use two independently encrypted vectors at level 0. Rotation is
-  by +1. The input values, levels and slot order are identical across backends.
-- Standard bootstrap takes an input at depth minus 1. FE-FBT starts at depth minus
-  (the second level budget plus 1) and evaluates cos(πx) + 0.25 cos(5πx).
+- Add, reload and offload run at ciphertext level 0. Rotation by +1,
+  ciphertext-ciphertext multiplication and standard bootstrap run at every
+  configured input level, with the same hot and cold variants at each level.
+  The two multiplication operands are encrypted independently.
+- FE-FBT evaluates cos(πx) + 0.25 cos(dπx) at each input in `fe_fbt_at_levels`.
+  Set the Fourier degree with `fe_fbt_degree` (default 5). For degree 1 the two
+  terms combine into 1.25 cos(πx). Higher degrees can require more multiplicative
+  depth on the refreshed chain.
+  Its deepest degree-one input is depth minus the effective SlotsToCoeffs budget
+  minus two under FLEXIBLEAUTOEXT. Each configured level includes resident, cold-operand
+  and cold-key measurements. Custom profiles
+  that omit this field use the deepest valid input.
 - Each sample drains the GPU, calls the operation once and synchronizes again.
   **Submit** measures host time through API return, including any blocking inside
   FIDESlib. **Wall** includes the final synchronization. Context setup, keys,
   encryption, decryption and slot checks are outside the timed interval. Each
   measured output is decrypted and compared with its expected slots (tolerance 1e-3).
-  Both bootstrap cases must also restore levels.
+  Each standard bootstrap must return the same level and scale degree as a
+  reference refresh on a depleted input. Inputs early in the chain can have more
+  levels available than the refreshed output. JSON samples include the measured
+  output level and scale degree. Each level-prefixed row identifies its input level, and the
+  cold/hot ratios and optional traces refer to that same level.
 - The resident leveled operations have unlimited ciphertext cache. For pressure, five live input
   ciphertexts compete for a cache sized to three ciphertexts using FIDESlib's byte
   accounting. Between samples, operations on the three other ciphertexts drive
@@ -95,10 +126,10 @@ operation and backend. For a shorter leveled-only run use `--memory-only`.
 
 ## Comparing runs
 
-Use the same JSON, software revisions, thread count, warm-up and repetition counts.
+Use the same TOML profiles, software revisions, thread count, warm-up and repetition counts.
 The defaults are five discarded warm-ups and 21 individually synchronized timed calls
-per operation, backend and packing. Each profile has one table showing the arithmetic mean ± sample standard deviation
-(n − 1), in milliseconds to two decimal places. With a single repetition the
+per operation, backend, packing and input level. Each table shows the arithmetic
+mean ± sample standard deviation (n − 1), in milliseconds to two decimal places. With a single repetition the
 standard deviation is undefined. The JSON retains full-precision samples.
 Each optional trace is a separate single capture. Adjust `--warmup` and increase
 `--repeats` when comparing small differences and use a separate output directory

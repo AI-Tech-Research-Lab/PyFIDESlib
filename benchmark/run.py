@@ -13,19 +13,20 @@ from statistics import fmean, stdev
 import subprocess
 import sqlite3
 import sys
+import tomllib
 
 from cuda_trace import capture
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BUILD = ROOT / "build"
-GROUPS = {"leveled": ("add", "add_cold_operand", "mult", "mult_cold_operand", "rotate",
-                      "rotate_cold_operand", "rotate_cold_key", "reload_wait", "offload"),
+GROUPS = {"memory": ("add", "add_cold_operand", "reload_wait", "offload"),
+          "leveled": ("mult", "mult_cold_operand", "rotate", "rotate_cold_operand", "rotate_cold_key"),
           "bootstrap": ("bootstrap", "bootstrap_cold_operand", "bootstrap_cold_key"),
           "fe_fbt": ("fe_fbt", "fe_fbt_cold_operand", "fe_fbt_cold_key")}
 # Worker name, owning timing group, measured row, JSON trace field.
 TRACES = {
-    "trace": ("leveled", "add_cold_operand", "traces"),
+    "trace": ("memory", "add_cold_operand", "traces"),
     "key_trace": ("leveled", "rotate_cold_key", "key_traces"),
     "bootstrap_trace": ("bootstrap", "bootstrap_cold_key", "bootstrap_traces"),
     "fe_fbt_trace": ("fe_fbt", "fe_fbt_cold_key", "fe_fbt_traces"),
@@ -41,14 +42,39 @@ def info(*cmd):
 
 
 def load_profiles(path):
-    p = json.loads(path.read_text())
-    fields = ("log_n", "leveled_depth", "bootstrap_depth", "fe_depth",
-              "first_mod_bits", "scaling_mod_bits", "large_digits")
-    if any(type(p[k]) is not int or p[k] < 1 for k in fields):
-        raise ValueError(f"{path}: expected positive integer parameters")
+    with path.open("rb") as stream:
+        p = tomllib.load(stream)
+    required = {"log_n", "mult_depth", "at_levels", "level_budget"}
+    optional = {"first_mod_bits", "scaling_mod_bits", "large_digits", "secret_key_dist", "slots", "packings",
+                "fe_fbt_at_levels", "fe_fbt_degree"}
+    if missing := required - p.keys():
+        raise ValueError(f"{path}: missing fields {sorted(missing)}")
+    if unknown := p.keys() - (required | optional):
+        raise ValueError(f"{path}: unknown fields {sorted(unknown)}")
+    for field in ("log_n", "mult_depth", "first_mod_bits", "scaling_mod_bits"):
+        if field in p and (type(p[field]) is not int or p[field] < 1):
+            raise ValueError(f"{path}: {field} must be a positive integer")
+    degree = p.setdefault("fe_fbt_degree", 5)
+    # Upper limit of GetDepthByDegree in the pinned OpenFHE build.
+    if type(degree) is not int or not 1 <= degree <= 261631:
+        raise ValueError(f"{path}: fe_fbt_degree must be an integer between 1 and 261631")
+    if "large_digits" in p and (type(p["large_digits"]) is not int or p["large_digits"] < 0):
+        raise ValueError(f"{path}: large_digits must be a nonnegative integer (0 selects automatic)")
+    if "secret_key_dist" in p and p["secret_key_dist"] not in (
+            "SPARSE_ENCAPSULATED", "SPARSE_TERNARY", "UNIFORM_TERNARY"):
+        raise ValueError(f"{path}: unsupported bootstrap secret_key_dist")
+    for field in ("at_levels", "fe_fbt_at_levels"):
+        if field not in p:
+            continue
+        levels = p[field]
+        if (not isinstance(levels, list) or not levels
+                or any(type(v) is not int or not 0 <= v < p["mult_depth"] for v in levels)
+                or len(set(levels)) != len(levels)):
+            raise ValueError(f"{path}: {field} must contain distinct integers in [0, mult_depth)")
     if not 2 <= p["log_n"] <= 30:
         raise ValueError(f"{path}: log_n must be between 2 and 30")
-    if len(p["level_budget"]) != 2 or any(type(v) is not int or v < 1 for v in p["level_budget"]):
+    if (not isinstance(p["level_budget"], list) or len(p["level_budget"]) != 2
+            or any(type(v) is not int or v < 1 for v in p["level_budget"])):
         raise ValueError(f"{path}: expected two positive level budgets")
     full = 1 << (p["log_n"] - 1)
     sizes = {"full": full, "half": full // 2}
@@ -65,18 +91,51 @@ def load_profiles(path):
     return {f"{path.stem}-{m}": dict(p, packing=m, slots=sizes[m]) for m in modes}
 
 
+def cases(profiles, memory_only):
+    for name, p in profiles.items():
+        by_level = {0: ["memory"]}
+        for level in p["at_levels"]:
+            groups = by_level.setdefault(level, [])
+            groups.append("leveled")
+            if not memory_only:
+                groups.append("bootstrap")
+        if not memory_only:
+            # FLEXIBLEAUTOEXT reserves one extra tower for StC-first FE-FBT.
+            stc_budget = min(p["level_budget"][1], max(1, p["slots"].bit_length() - 1))
+            last_fe_level = p["mult_depth"] - stc_budget - 2
+            if last_fe_level < 0:
+                raise ValueError(f"{name}: insufficient depth for FE-FBT input")
+            for level in p.get("fe_fbt_at_levels", [last_fe_level]):
+                if level > last_fe_level:
+                    raise ValueError(f"{name}: FE-FBT input level {level} exceeds its maximum {last_fe_level}")
+                by_level.setdefault(level, []).append("fe_fbt")
+        for level, groups in by_level.items():
+            yield f"{name}-L{level}", p, level, groups
+
+
 def samples(output, group, count):
     rows = {op: [] for op in GROUPS[group]}
     for line in output.splitlines():
         if line.startswith("SAMPLE "):
-            _, op, host, total, error = line.split()
+            _, op, host, total, error, out_level, scale_degree = line.split()
             host, total, error = map(float, (host, total, error))
             if not (0 <= host <= total and math.isfinite(total) and 0 <= error <= .001):
                 raise ValueError(f"invalid sample: {line}")
-            rows[op].append(dict(submit_ms=host, wall_ms=total, max_abs_error=error))
+            rows[op].append(dict(submit_ms=host, wall_ms=total, max_abs_error=error,
+                                 output_level=int(out_level), output_scale_degree=int(scale_degree)))
     if any(len(values) != count for values in rows.values()):
         raise ValueError(f"incomplete samples for {group}")
     return rows
+
+
+def table_rows(level_cases):
+    if 0 in level_cases:
+        for op in GROUPS["memory"]:
+            yield op, op, level_cases[0]
+    for level, case in sorted(level_cases.items(), reverse=True):
+        for group in ("leveled", "bootstrap", "fe_fbt"):
+            for op in GROUPS[group]:
+                yield f"lvl_{level}_{op}", op, case
 
 
 def write_report(folder, report):
@@ -89,14 +148,21 @@ def write_report(folder, report):
     lines.extend(["", "Cold wall means include the slowdown relative to the preceding resident operation. "
                   "cold_operand starts with the input ciphertext(s) in RAM. cold_key starts with the input in VRAM "
                   "and the rotation key(s) in RAM. For bootstrap and FE-FBT it also evicts the transform matrices."])
-    for name, result in report["profiles"].items():
-        workers = result["workers"]
-        p = result["parameters"]
-        lines.extend(["", f"## {name} ({p['packing']} packing, {p['slots']:,} slots)", "",
+    # Keep raw samples and cache/trace counters scoped to their input level in JSON.
+    tables = {}
+    for case_name, case in report["profiles"].items():
+        level = case["input_level"]
+        name = case_name.removesuffix(f"-L{level}")
+        tables.setdefault(name, {})[level] = case
+        case["distribution_ms"] = {}
+    for name, level_cases in tables.items():
+        p = next(iter(level_cases.values()))["parameters"]
+        lines.extend(["", f"## {name} ({p['packing']} packing, {p['slots']:,} slots, FE-FBT degree {p.get('fe_fbt_degree', 5)})", "",
                       "| Operation | Python wall | C++ wall | Δ wall | Python submit | C++ submit | Δ submit | Copy without kernel, Python / C++ |",
                       "|---|---:|---:|---:|---:|---:|---:|---:|"])
-        summary = result["distribution_ms"] = {}
-        for op in (op for ops in GROUPS.values() for op in ops):
+        for label, op, result in table_rows(level_cases):
+            workers = result["workers"]
+            summary = result["distribution_ms"]
             if not any(op in w for w in workers.values()):
                 continue
             row = summary[op] = {}
@@ -131,7 +197,8 @@ def write_report(folder, report):
             traces = result.get(TRACE_FIELDS.get(op), {})
             cells.append(" / ".join(f"{traces[b]['copy_without_kernel_ms']:.2f}" if b in traces else "—"
                                     for b in ("python", "cpp")) if traces else "—")
-            lines.append(f"| {op} | " + " | ".join(cells) + " |")
+            lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    for result in report["profiles"].values():
         # Keep the existing JSON field for consumers of the original report.
         add = result.get("memory_pressure", {}).get("add_cold_operand", {})
         result["cold_add_penalty_ms"] = {backend: stats["extra_ms"] for backend, stats in add.items()}
@@ -143,7 +210,7 @@ def write_report(folder, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", action="append", type=Path, help="HE JSON (repeatable, defaults to both profiles)")
+    parser.add_argument("--profile", action="append", type=Path, help="HE TOML (repeatable, defaults to all bundled profiles)")
     parser.add_argument("--device", default=os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0],
                         help="one CUDA_VISIBLE_DEVICES selector (default: first visible device)")
     parser.add_argument("--warmup", type=int, default=5)
@@ -155,7 +222,7 @@ def main():
     if args.warmup < 0 or args.repeats < 1 or not args.device or "," in args.device:
         parser.error("select one GPU, nonnegative warm-up and at least one repetition")
     profiles = {}
-    for path in args.profile or sorted((HERE / "he_parameters").glob("*.json")):
+    for path in args.profile or sorted((HERE / "he_parameters").glob("*.toml")):
         for name, profile in load_profiles(path).items():
             if name in profiles:
                 parser.error(f"duplicate profile name {name}")
@@ -181,23 +248,22 @@ def main():
                  ROOT / "src/bindings.cpp", ROOT / "CMakeLists.txt"]:
         source.update(path.read_bytes())
     machine["source_sha256"] = source.hexdigest()
-    report = dict(schema_version=3, started_utc=datetime.now(timezone.utc).isoformat(), machine=machine,
+    report = dict(schema_version=4, started_utc=datetime.now(timezone.utc).isoformat(), machine=machine,
                   warmup=args.warmup, repeats=args.repeats, profiles={}, errors=[])
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, p in profiles.items():
-        result = dict(parameters=p, workers={"python": {}, "cpp": {}}, ciphertext_bytes={}, rotation_key_bytes={}, traces={}, key_traces={})
+    for name, p, level, groups in cases(profiles, args.memory_only):
+        result = dict(parameters=p, input_level=level, workers={"python": {}, "cpp": {}},
+                      ciphertext_bytes={}, rotation_key_bytes={}, traces={}, key_traces={})
         report["profiles"][name] = result
         for backend, program in (("python", [sys.executable, HERE / "python_worker.py"]),
                                  ("cpp", [BUILD / "fides_benchmark"])):
-            groups = ["leveled"] if args.memory_only else list(GROUPS)
             captures = [name for name, (owner, _, _) in TRACES.items() if args.trace and owner in groups]
             for group in [*groups, *captures]:
-                owner = TRACES[group][0] if group in TRACES else group
-                depth = p[{"bootstrap": "bootstrap_depth", "fe_fbt": "fe_depth"}.get(owner, "leveled_depth")]
-                common = [p["log_n"], p["slots"], depth, *p["level_budget"], p["first_mod_bits"],
-                          p["scaling_mod_bits"], p["large_digits"]]
+                common = [p["log_n"], p["slots"], p["mult_depth"], *p["level_budget"],
+                          p.get("first_mod_bits", 0), p.get("scaling_mod_bits", 0), p.get("large_digits", 0)]
                 counts = [0, 1] if group in TRACES else [args.warmup, args.repeats]
-                command = [*program, group, *map(str, common + counts)]
+                command = [*program, group, *map(str, common + counts), str(level),
+                           p.get("secret_key_dist", "default"), str(p["fe_fbt_degree"])]
                 print(f"{name} {backend} {group}", flush=True)
                 try:
                     if group in TRACES:

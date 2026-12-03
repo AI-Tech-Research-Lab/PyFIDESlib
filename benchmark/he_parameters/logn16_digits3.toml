@@ -1,0 +1,22 @@
+# Ring dimension N = 2^log_n. Half packing fills N/4 slots, full packing N/2.
+log_n = 16
+packings = ["half", "full"]
+
+mult_depth = 20
+large_digits = 3         # Number of large digits for HYBRID key switching.
+first_mod_bits = 60      # Bit length of the first modulus.
+scaling_mod_bits = 59    # Bit length of each scaling modulus.
+secret_key_dist = "SPARSE_ENCAPSULATED"  # Used by every operation.
+level_budget = [5, 4]    # Depths of CoeffsToSlots and SlotsToCoeffs, respectively.
+
+# Ciphertext GetLevel() before standard bootstrap, rotation and multiplication.
+# Highest = highest consumed level usable for BTS before ciphertext exhaustion.
+# Usually, mult_depth - 1.
+at_levels = [19, 15, 12]
+
+# Highest Fourier harmonic d in cos(πx) + 0.25 cos(dπx).
+fe_fbt_degree = 5
+
+# FE-FBT spends SlotsToCoeffs levels before the modulus raise. Start at its
+# deepest valid input (mult_depth - 4 - 2).
+fe_fbt_at_levels = [14, 10, 7]
