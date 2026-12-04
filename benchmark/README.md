@@ -137,6 +137,11 @@ for each machine or run. The signed difference between backend means estimates
 the observed Python-call overhead. Clock variation and scheduling can give negative
 deltas, especially for short calls. Inspect the individual samples in results.json.
 
-The runner updates results.md and results.json after each worker. A worker failure
+The runner updates `results.md`, `results.json` and `results.csv` after each worker.
+The CSV combines all Markdown tables into one, with a row per profile, packing,
+input level and operation. It includes the HE parameters and separate numeric
+columns for Python and C++ timings, their differences (Python minus C++),
+cold/resident wall-time ratios and trace measurements. Empty cells indicate
+unavailable or inapplicable values. A worker failure
 is recorded with its backend and profile; the remaining cases run and the command
 exits nonzero if any case failed.

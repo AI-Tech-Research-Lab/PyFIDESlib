@@ -138,6 +138,53 @@ def table_rows(level_cases):
                 yield f"lvl_{level}_{op}", op, case
 
 
+def report_tables(report):
+    tables = {}
+    for case_name, case in report["profiles"].items():
+        level = case["input_level"]
+        name = case_name.removesuffix(f"-L{level}")
+        tables.setdefault(name, {})[level] = case
+    return tables
+
+
+def write_csv(path, tables):
+    parameters = ("packing", "slots", "log_n", "mult_depth", "first_mod_bits", "scaling_mod_bits",
+                  "large_digits", "secret_key_dist")
+    backends = ("python", "cpp")
+    fields = ["profile", *parameters, "level_budget_0", "level_budget_1", "fe_fbt_degree",
+              "input_level", "operation"]
+    for metric in ("wall", "submit"):
+        fields.extend(f"{b}_{metric}_{stat}_ms" for b in backends for stat in ("mean", "std"))
+        fields.append(f"delta_{metric}_ms")
+    fields.extend(f"{b}_{metric}" for b in backends for metric in ("wall_slowdown", "copy_without_kernel_ms"))
+
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        for name, level_cases in tables.items():
+            for _, op, case in table_rows(level_cases):
+                stats = case["distribution_ms"].get(op)
+                if not stats:
+                    continue
+                p = case["parameters"]
+                row = {key: p.get(key) for key in parameters}
+                row.update(profile=name, input_level=case["input_level"], operation=op,
+                           level_budget_0=p["level_budget"][0], level_budget_1=p["level_budget"][1],
+                           fe_fbt_degree=p.get("fe_fbt_degree", 5))
+                pressure = case.get("memory_pressure", {}).get(op, {})
+                traces = case.get(TRACE_FIELDS.get(op), {})
+                for b, timings in stats.items():
+                    for metric in ("wall", "submit"):
+                        for stat, value in timings[f"{metric}_ms"].items():
+                            row[f"{b}_{metric}_{stat}_ms"] = value
+                    row[f"{b}_wall_slowdown"] = pressure.get(b, {}).get("slowdown")
+                    row[f"{b}_copy_without_kernel_ms"] = traces.get(b, {}).get("copy_without_kernel_ms")
+                if "python" in stats and "cpp" in stats:
+                    for metric in ("wall", "submit"):
+                        row[f"delta_{metric}_ms"] = row[f"python_{metric}_mean_ms"] - row[f"cpp_{metric}_mean_ms"]
+                writer.writerow(row)
+
+
 def write_report(folder, report):
     meta = report["machine"]
     gpu = meta.get("gpu") or {}
@@ -149,11 +196,8 @@ def write_report(folder, report):
                   "cold_operand starts with the input ciphertext(s) in RAM. cold_key starts with the input in VRAM "
                   "and the rotation key(s) in RAM. For bootstrap and FE-FBT it also evicts the transform matrices."])
     # Keep raw samples and cache/trace counters scoped to their input level in JSON.
-    tables = {}
-    for case_name, case in report["profiles"].items():
-        level = case["input_level"]
-        name = case_name.removesuffix(f"-L{level}")
-        tables.setdefault(name, {})[level] = case
+    tables = report_tables(report)
+    for case in report["profiles"].values():
         case["distribution_ms"] = {}
     for name, level_cases in tables.items():
         p = next(iter(level_cases.values()))["parameters"]
@@ -206,6 +250,7 @@ def write_report(folder, report):
         lines += ["", "## Failed cases", ""] + [f"- {e}" for e in report["errors"]]
     (folder / "results.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     (folder / "results.md").write_text("\n".join(lines) + "\n")
+    write_csv(folder / "results.csv", tables)
 
 
 def main():
