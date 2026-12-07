@@ -12,7 +12,7 @@ def main():
     group = sys.argv[1]
     log_n, slots, depth, b0, b1, first, scaling, digits, warmup, repeats = map(int, sys.argv[2:12])
     level, dist = int(sys.argv[12]), sys.argv[13]
-    memory = group in ("memory", "trace")
+    memory = group in ("memory", "add", "trace")
     leveled = memory or group in ("leveled", "key_trace")
     fe = group in ("fe_fbt", "fe_fbt_trace")
     p = fhe.CCParams()
@@ -112,9 +112,9 @@ def main():
         def add():
             return cc.EvalAdd(a, b)
 
-        if memory:
+        if group == "add":
             measure("add", ready, add, sums)
-        else:
+        elif not memory:
             measure("mult", ready, lambda: cc.EvalMult(a, b), [v*w for v, w in zip(x, y)])
             def rotate():
                 return cc.EvalRotate(a, 1)
@@ -170,8 +170,9 @@ def main():
             trace(add)
             return
 
-        if memory:
+        if group == "add":
             measure("add_cold_operand", cold, add, sums)
+        elif group == "memory":
             measure("reload_wait", cold, reload_pair, x)
             measure("offload", a.Reload, offload, x)
         else:

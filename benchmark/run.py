@@ -20,13 +20,13 @@ from cuda_trace import capture
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BUILD = ROOT / "build"
-GROUPS = {"memory": ("add", "add_cold_operand", "reload_wait", "offload"),
+GROUPS = {"add": ("add", "add_cold_operand"), "memory": ("reload_wait", "offload"),
           "leveled": ("mult", "mult_cold_operand", "rotate", "rotate_cold_operand", "rotate_cold_key"),
           "bootstrap": ("bootstrap", "bootstrap_cold_operand", "bootstrap_cold_key"),
           "fe_fbt": ("fe_fbt", "fe_fbt_cold_operand", "fe_fbt_cold_key")}
 # Worker name, owning timing group, measured row, JSON trace field.
 TRACES = {
-    "trace": ("memory", "add_cold_operand", "traces"),
+    "trace": ("add", "add_cold_operand", "traces"),
     "key_trace": ("leveled", "rotate_cold_key", "key_traces"),
     "bootstrap_trace": ("bootstrap", "bootstrap_cold_key", "bootstrap_traces"),
     "fe_fbt_trace": ("fe_fbt", "fe_fbt_cold_key", "fe_fbt_traces"),
@@ -91,15 +91,17 @@ def load_profiles(path):
     return {f"{path.stem}-{m}": dict(p, packing=m, slots=sizes[m]) for m in modes}
 
 
-def cases(profiles, memory_only):
+def cases(profiles, memory_only, add_only=False):
     for name, p in profiles.items():
-        by_level = {0: ["memory"]}
+        by_level = {} if add_only else {0: ["add", "memory"]}
         for level in p["at_levels"]:
-            groups = by_level.setdefault(level, [])
+            groups = by_level.setdefault(level, ["add"])
+            if add_only:
+                continue
             groups.append("leveled")
             if not memory_only:
                 groups.append("bootstrap")
-        if not memory_only:
+        if not (add_only or memory_only):
             # FLEXIBLEAUTOEXT reserves one extra tower for StC-first FE-FBT.
             stc_budget = min(p["level_budget"][1], max(1, p["slots"].bit_length() - 1))
             last_fe_level = p["mult_depth"] - stc_budget - 2
@@ -130,9 +132,12 @@ def samples(output, group, count):
 
 def table_rows(level_cases):
     if 0 in level_cases:
-        for op in GROUPS["memory"]:
+        for op in (*GROUPS["add"], *GROUPS["memory"]):
             yield op, op, level_cases[0]
     for level, case in sorted(level_cases.items(), reverse=True):
+        if level != 0:
+            for op in GROUPS["add"]:
+                yield f"lvl_{level}_{op}", op, case
         for group in ("leveled", "bootstrap", "fe_fbt"):
             for op in GROUPS[group]:
                 yield f"lvl_{level}_{op}", op, case
@@ -261,6 +266,7 @@ def main():
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=21)
     parser.add_argument("--memory-only", action="store_true", help="run the leveled and memory pressure cases only")
+    parser.add_argument("--add-only", action="store_true", help="measure hot and cold add at the configured bootstrap input levels")
     parser.add_argument("--trace", action="store_true", help="measure exposed memcpy time with Nsight Systems")
     parser.add_argument("--output", type=Path, default=HERE / "results")
     args = parser.parse_args()
@@ -296,7 +302,7 @@ def main():
     report = dict(schema_version=4, started_utc=datetime.now(timezone.utc).isoformat(), machine=machine,
                   warmup=args.warmup, repeats=args.repeats, profiles={}, errors=[])
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, p, level, groups in cases(profiles, args.memory_only):
+    for name, p, level, groups in cases(profiles, args.memory_only, args.add_only):
         result = dict(parameters=p, input_level=level, workers={"python": {}, "cpp": {}},
                       ciphertext_bytes={}, rotation_key_bytes={}, traces={}, key_traces={})
         report["profiles"][name] = result

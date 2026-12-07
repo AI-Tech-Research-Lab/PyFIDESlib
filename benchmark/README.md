@@ -26,7 +26,7 @@ OpenFHE build at its default `HEStd_128_classic` setting for that ring, modulus
 sizes and HYBRID digit count. All use `SPARSE_ENCAPSULATED` keys. OpenFHE
 supplies the remaining CKKS defaults, including FLEXIBLEAUTOEXT, HYBRID and REAL.
 
-| Preset | First / scaling modulus (bits) | HYBRID digits | mult_depth | Standard bootstrap, rotate and mult | FE-FBT |
+| Preset | First / scaling modulus (bits) | HYBRID digits | mult_depth | Standard bootstrap, add, rotate and mult | FE-FBT |
 |---|---:|---|---:|---|---|
 | `logn16_digits3` | 60 / 59 | 3 | 20 | 19, 15, 12 | 14, 10, 7 |
 | `logn16_digits7` | 56 / 55 | 7 | 26 | 25, 19, 15, 12 | 14, 10, 7 |
@@ -49,7 +49,7 @@ and VRAM.
 
 ## Reading each profile
 
-Each preset and packing has one table. Add, cold add, reload and offload appear
+Each preset and packing has one table. Level-zero add, cold add, reload and offload appear
 first. The remaining rows are ordered by decreasing input `GetLevel()`, with
 names such as `lvl_19_mult`, `lvl_19_mult_cold_operand` and `lvl_14_fe_fbt`.
 Each cold variant appears directly under its resident operation or its other cold variant.
@@ -60,13 +60,15 @@ both the cached rotation keys and the cached transform matrices used by that
 operation. The multiplication API exposes no eviction of its relinearization key.
 A ratio beside a cold wall mean compares it to the resident mean for that
 operation and backend. For a shorter leveled-only run use `--memory-only`.
+Use `--add-only` to measure just add and add_cold_operand at the preset’s `at_levels`.
 
 ## Workloads and timing
 
-- Add, reload and offload run at ciphertext level 0. Rotation by +1,
+- Reload and offload run at ciphertext level 0. Addition, rotation by +1,
   ciphertext-ciphertext multiplication and standard bootstrap run at every
   configured input level, with the same hot and cold variants at each level.
-  The two multiplication operands are encrypted independently.
+  Add and add_cold_operand also run at level 0 as a fresh-input reference.
+  Both inputs to addition and multiplication are encrypted independently.
 - FE-FBT evaluates cos(πx) + 0.25 cos(dπx) at each input in `fe_fbt_at_levels`.
   Set the Fourier degree with `fe_fbt_degree` (default 5). For degree 1 the two
   terms combine into 1.25 cos(πx). Higher degrees can require more multiplicative

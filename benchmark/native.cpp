@@ -21,7 +21,7 @@ int main(int argc, char** argv) try {
     const int warmup = std::stoi(argv[10]), repeats = std::stoi(argv[11]);
     const int level = std::stoi(argv[12]);
     const std::string dist = argv[13];
-    const bool memory = group == "memory" || group == "trace";
+    const bool memory = group == "memory" || group == "add" || group == "trace";
     const bool leveled = memory || group == "leveled" || group == "key_trace";
     const bool fe = group == "fe_fbt" || group == "fe_fbt_trace";
     CCParams<CryptoContextCKKSRNS> p;
@@ -127,9 +127,9 @@ int main(int argc, char** argv) try {
     if (leveled) {
         auto rotate = [&] { return cc->EvalRotate(a, 1); };
         auto shifted = [&](int j) { return x[(j+1)%slots]; };
-        if (memory) {
+        if (group == "add") {
             measure("add", ready, add, sum);
-        } else {
+        } else if (!memory) {
             measure("mult", ready, [&] { return cc->EvalMult(a, b); }, [&](int j) { return x[j]*y[j]; });
             rotate();  // Bring +1 into the initially empty key cache.
             auto key_bytes = cc->GetRotationKeyCacheResidentBytes();
@@ -169,8 +169,9 @@ int main(int argc, char** argv) try {
             trace(add);
             return 0;
         }
-        if (memory) {
+        if (group == "add") {
             measure("add_cold_operand", cold, add, sum);
+        } else if (group == "memory") {
             measure("reload_wait", cold, [&] { a->Reload(); b->Reload(); return a; }, [&](int j) { return x[j]; });
             measure("offload", [&] { a->Reload(); }, [&] { a->Offload(); return a; }, [&](int j) { return x[j]; });
         } else {
