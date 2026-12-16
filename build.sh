@@ -4,7 +4,8 @@
 # submodules, no external install prefixes, nothing outside this repo -- see CMakeLists.txt's
 # FIDESLIB_REPOSITORY/FIDESLIB_GIT_TAG cache variables to point at a fork or a different commit.
 #
-# Usage: ./build.sh [/path/to/python]
+# Usage: ./build.sh [/path/to/python [cmake-options...]]
+# PYFIDESLIB_BUILD_DIR selects a separate build tree for a local native checkout.
 #
 # First run compiles FIDESlib's vendored OpenFHE from scratch (~10-30 min); later runs are fast
 # since OpenFHE is only rebuilt when missing or incompatible with the pinned FIDESlib.
@@ -17,8 +18,9 @@ cd "$(dirname "$0")"
 PY="$(command -v "${1:-python3}")" || { echo "Interpreter not found: ${1:-python3}" >&2; exit 1; }
 echo "Building against: $PY ($("$PY" --version))"
 
-cmake -B build -S . -DPython_EXECUTABLE="$PY" -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
+BUILD_DIR="${PYFIDESLIB_BUILD_DIR:-build}"
+cmake -B "$BUILD_DIR" -S . -DPython_EXECUTABLE="$PY" -DCMAKE_BUILD_TYPE=Release "${@:2}"
+cmake --build "$BUILD_DIR" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 
 # Regenerate type stubs from the freshly built module so editors (Pylance/mypy) stay in sync
 # with the bindings. Requires `uv`; skipped with a warning if absent -- the committed
@@ -27,6 +29,7 @@ if command -v uv >/dev/null 2>&1; then
   echo "Regenerating stubs (fideslib_py/_core.pyi)..."
   PYTHONPATH="$PWD" uv tool run --python "$PY" --with numpy --from pybind11-stubgen \
     pybind11-stubgen fideslib_py._core --numpy-array-use-type-var \
+    --enum-class-locations 'PlannerMode:fideslib_py._core' \
     --enum-class-locations 'SerType:fideslib_py._core' \
     --enum-class-locations 'SecretKeyDist:fideslib_py._core' -o .
   "$PY" - <<'PY'

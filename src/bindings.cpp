@@ -18,6 +18,9 @@
 
 #include <fideslib.hpp>
 #include <Serialize.hpp>
+#ifdef PYFIDESLIB_MEMORY_PLANNER
+#include "Memory/OperandScope.hpp"
+#endif
 #include "CudaUtils.cuh"
 #include "CKKS/Context.cuh"
 #include "CKKS/Ciphertext.cuh"
@@ -46,6 +49,16 @@ using PubK	= PublicKey<DCRTPoly>;
 using PrivK = PrivateKey<DCRTPoly>;
 using KP	= KeyPair<DCRTPoly>;
 using Params = CCParams<CryptoContextCKKSRNS>;
+
+#ifdef PYFIDESLIB_MEMORY_PLANNER
+void BindMemoryPlanner(py::module_& m, py::class_<CC, std::shared_ptr<CC>>& cc);
+using OperandScope = fideslib::memory::OperandScope;
+#else
+struct OperandScope {
+	explicit OperandScope(CC&) {}
+	void output(const Ct&) {}
+};
+#endif
 
 namespace {
 constexpr auto nogil = py::call_guard<py::gil_scoped_release>();
@@ -81,6 +94,7 @@ void EvalLinearWSumMutable(Ct& dest, uint32_t n, std::vector<Ct> ctxs, std::vect
 	if (n == 0 || ctxs.size() < n || weights.size() < n)
 		throw py::value_error("evalLinearWSumMutable: n must be positive and both sequences must contain at least n entries");
 	auto cc = dest->parent_context;
+	OperandScope operands(*cc);
 	for (uint32_t i = 0; i < n; ++i) {
 		if (!ctxs[i] || ctxs[i]->parent_context != cc)
 			throw py::value_error("evalLinearWSumMutable: inputs must be non-null ciphertexts from the destination's context");
@@ -218,6 +232,7 @@ Ct EvalSumCols(CC& cc, const Ct& ct, uint32_t numCols) {
 }
 
 std::vector<Ct> EvalFastRotations(CC& cc, Ct ct, const std::vector<int32_t>& indices) {
+	OperandScope operands(cc);
 	CheckCiphertext(cc, ct);
 	if (indices.empty())
 		return {};
@@ -238,6 +253,7 @@ void DotProductPt(Ct& dest, std::vector<Ct> ctxs, std::vector<Pt> pts) {
 		if (!pts[i] || pts[i]->parent_context.get() != &cc)
 			throw py::value_error("dotProductPt: plaintexts must be non-null and belong to the destination's context");
 	}
+	OperandScope operands(cc);
 	PlaintextCacheHold hold(cc);
 	cc.LoadCiphertext(dest);
 	for (auto& ct : ctxs)
@@ -299,6 +315,7 @@ void ConvolutionTransformInPlace(CC& cc, Ct ct, int gStep, int bStep, std::vecto
 	for (const auto& pt : pts)
 		if (!pt || pt->parent_context.get() != &cc)
 			throw py::value_error("ConvolutionTransformInPlace: plaintexts must be non-null and belong to this context");
+	OperandScope operands(cc);
 	PlaintextCacheHold hold(cc);
 	cc.LoadCiphertext(ct);
 	auto input = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(ct->gpu));
@@ -321,6 +338,7 @@ void ConvolutionTransformInPlace(CC& cc, Ct ct, int gStep, int bStep, std::vecto
 // Z[X]/(X^N + 1), with power taken mod 2N (X^N = -1). FIDESlib's API layer does not wrap it, so
 // dispatch to OpenFHE on CPU and to CKKS::Ciphertext::multMonomial on GPU, as its in-place ops do.
 void MultByMonomialInPlace(CC& cc, Ct ct, uint32_t power) {
+	OperandScope operands(cc);
 	CheckCiphertextContext(cc, ct);
 	// The GPU kernel handles powers in [0, 2N) only; OpenFHE reduces mod 2N itself.
 	power %= 2 * cc.GetRingDimension();
@@ -336,12 +354,14 @@ void MultByMonomialInPlace(CC& cc, Ct ct, uint32_t power) {
 }
 
 Ct MultByMonomial(CC& cc, Ct ct, uint32_t power) {
+	OperandScope operands(cc);
 	CheckCiphertextContext(cc, ct);
 	// Make the input resident first, as EvalMult(ct, scalar) does, so the clone copies device data.
 	if (!cc.devices.empty())
 		cc.LoadCiphertext(ct);
 	Ct result = ct->Clone();
 	MultByMonomialInPlace(cc, result, power);
+	operands.output(result);
 	return result;
 }
 
@@ -350,6 +370,7 @@ Ct MultByMonomial(CC& cc, Ct ct, uint32_t power) {
 // does not wrap CKKS::Ciphertext::conjugate, whose key lookup skips the presence check for this
 // index, so the key is checked here first.
 Ct EvalConjugate(CC& cc, Ct ct) {
+	OperandScope operands(cc);
 	CheckCiphertext(cc, ct);
 	if (!cc.loaded)
 		throw std::runtime_error("EvalConjugate: the GPU context is not loaded; call LoadContext first");
@@ -367,6 +388,7 @@ Ct EvalConjugate(CC& cc, Ct ct) {
 	auto output = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(result->gpu));
 	auto input = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(ct->gpu));
 	output->conjugate(*input);
+	operands.output(result);
 	return result;
 }
 } // namespace
@@ -556,7 +578,11 @@ PYBIND11_MODULE(_core, m) {
 
 	// ---- CryptoContext ----
 
-	py::class_<CC, std::shared_ptr<CC>>(m, "CryptoContext")
+	py::class_<CC, std::shared_ptr<CC>> context(m, "CryptoContext");
+#ifdef PYFIDESLIB_MEMORY_PLANNER
+	BindMemoryPlanner(m, context);
+#endif
+	context
 		// Setup
 		.def("Enable", py::overload_cast<PKESchemeFeature>(&CC::Enable), py::arg("feature"))
 		.def("GetCyclotomicOrder", &CC::GetCyclotomicOrder)
@@ -830,11 +856,13 @@ PYBIND11_MODULE(_core, m) {
 		.def("EvalAddInPlace", [](CC& cc, Ct& a, Pt b) { cc.EvalAddInPlace(a, b); }, nogil)
 		.def("EvalAddInPlace", [](CC& cc, Ct& a, double b) { cc.EvalAddInPlace(a, b); }, nogil)
 		.def("EvalAddMany", [](CC& cc, std::vector<Ct> cts) {
+			OperandScope operands(cc);
 			CheckCiphertextList(cc, cts, false);
 			// A singleton returns an independent clone.
 			return cts.size() == 1 ? cts.front()->Clone() : cc.EvalAddMany(cts);
 		}, py::arg("ciphertexts"), "Sum a nonempty list, preserving inputs. A singleton returns an independent clone.", nogil)
 		.def("EvalAddManyInPlace", [](CC& cc, std::vector<Ct> cts) {
+			OperandScope operands(cc);
 			CheckCiphertextList(cc, cts, true);
 			cc.EvalAddManyInPlace(cts);
 		}, py::arg("ciphertexts"), "Reduce a nonempty list into ciphertexts[0]. Other inputs may also be modified. "

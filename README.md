@@ -6,6 +6,9 @@ covers context setup, key generation, encoding, encryption, leveled arithmetic, 
 `EvalChebyshevSeries`, `AccumulateSum`, bootstrapping and Fourier-extension functional
 bootstrapping, on one or more GPUs.
 
+For automatic GPU memory management, see the [VRAM quick start](#vram-cache),
+[planner](#memory-planner) and [memory diagnostics](#memory-diagnostics).
+
 ## Installation
 
 Requirements:
@@ -23,7 +26,7 @@ export PYTHONPATH=/path/to/PyFIDESlib
 
 The build clones and compiles a pinned FIDESlib fork, and the OpenFHE that FIDESlib vendors,
 inside `build/`. This version targets **FIDESlib 2.2.0 and patched OpenFHE 1.6.1**,
-including the fork's VRAM caches. CMake rebuilds OpenFHE when the installed version is
+including VRAM caches, the shared budget, memory diagnostics and the memory planner. CMake rebuilds OpenFHE when the installed version is
 incompatible with the pin. The fork and commit are `FIDESLIB_REPOSITORY` / `FIDESLIB_GIT_TAG` in
 `CMakeLists.txt`. The first build takes 10-30 minutes because it compiles OpenFHE. The module
 only works with the Python minor version it was built with.
@@ -49,7 +52,7 @@ for f in (fhe.PKE, fhe.KEYSWITCH, fhe.LEVELEDSHE, fhe.ADVANCEDSHE):
 keys = cc.KeyGen()
 cc.EvalMultKeyGen(keys.secretKey)
 cc.EvalRotateKeyGen(keys.secretKey, [1, -1])
-cc.LoadContext(keys.publicKey)            # moves keys to the GPU; generate every key before it
+cc.LoadContext(keys.publicKey)            # generate keys and configure any VRAM limits first
 
 x = [1.0, 2.0, 3.0, 4.0]
 ct = cc.Encrypt(keys.publicKey, cc.MakeCKKSPackedPlaintext(x))
@@ -60,7 +63,7 @@ pt.SetLength(len(x))
 print(pt.GetRealPackedValue())            # [4, 9, 16, ...]
 ```
 
-Everything that creates keys has to run before `LoadContext()`, which uploads them to the GPU.
+Generate all keys before `LoadContext()`. By default it uploads them to the GPU.
 That includes `EvalMultKeyGen`, `EvalRotateKeyGen`, `EvalBootstrapSetup`, `EvalFEFuncBootstrapSetup` and
 `EvalBootstrapKeyGen`, and they all raise if called after it.
 
@@ -345,9 +348,33 @@ FIDESlib's `GpuPlaintextEncodingTests` compare the device limbs directly.
 
 ## VRAM cache
 
-Four independent caches each cap the VRAM used by one kind of object. Every cache keeps the
-objects it uses most in VRAM, moves the others to host RAM and reloads them on demand. Results
-do not change.
+| Goal | What to set |
+| --- | --- |
+| Keep the default behavior | Nothing. Keys and bootstrap matrices start resident. Allocations can fail when VRAM fills up. |
+| Evict and reload automatically | Set a shared budget on one GPU, individual cache limits, or both. Ordinary calls load objects on demand. |
+| Anticipate transfers in repeated code | Add the [memory planner](#memory-planner) around a stable sequence of operations. |
+
+### Set a budget
+
+After key generation, replace the `LoadContext` line in [Usage](#usage) with
+the following. A 12 GiB budget with a 512 MiB margin leaves 11.5 GiB usable.
+
+```python
+cc.SetVRAMBudget(12 << 30, safetyMargin=512 << 20)
+cc.SetRotationKeyCache(4 << 30)  # optional per-cache cap, in bytes
+cc.LoadContext(keys.publicKey)
+```
+
+Continue with your existing computation. No manual offload or planner setup
+is required. Set the budget **before loading the context** so rotation keys
+and bootstrap matrices have host snapshots for reload. Limits are soft.
+Leave room for the inputs, outputs and temporary buffers of one operation,
+pinned objects, idle slabs and CUDA overhead.
+
+Individual limits are optional upper targets. Each cache can use the available
+space up to its own limit. No cache reserves a share of the total, so the limits
+can add up to more than the shared budget. `cc.SetVRAMBudget(None)` removes
+only the shared limit. Changes take effect on subsequent accesses.
 
 | Cache | What it covers | When to set it |
 |---|---|---|
@@ -356,7 +383,7 @@ do not change.
 | `SetPlaintextCache(bytes)` | plaintexts you create | any time |
 | `SetCiphertextCache(bytes)` | ciphertexts | any time |
 
-Example: a bootstrappable context that must fit a small GPU.
+This example sets individual limits for a bootstrappable context.
 
 ```python
 GiB = 1 << 30
@@ -368,8 +395,8 @@ cc.EvalRotateKeyGen(keys.secretKey, [1, 2, 4])
 cc.EvalBootstrapSetup([4, 4], [0, 0], slots)
 cc.EvalBootstrapKeyGen(keys.secretKey, slots)
 
-cc.SetRotationKeyCache(6 * GiB)           # these two only affect objects built after them,
-cc.SetBootstrapCache(6 * GiB)             # so they come before LoadContext()
+cc.SetRotationKeyCache(6 * GiB)           # retain host snapshots at context load
+cc.SetBootstrapCache(6 * GiB)
 cc.LoadContext(keys.publicKey)
 cc.SetPlaintextCache(4 * GiB)
 cc.SetCiphertextCache(8 * GiB)
@@ -382,14 +409,15 @@ print(cc.GetRotationKeyCacheResidentBytes(), cc.GetBootstrapCacheResidentBytes()
       cc.GetPlaintextCacheResidentBytes(), cc.GetCiphertextCacheResidentBytes())
 ```
 
-Each cache also has `Get*Cache()` (`None` means unlimited, the default), `Offload*()` to evict
-now, and `Pin*()` (the bootstrap cache has no `Pin*()`). Things to know:
+Each cache has a `Get*Cache()` getter (`None` means unlimited) and an
+`Offload*()` method for immediate eviction. All except bootstrap also support
+`Pin*()` to keep selected objects resident.
 
 - **Budgets are soft.** An operation keeps everything it is currently using in VRAM, such as
-  the keys of a hoisted rotation, a bootstrap stage, or the operands of an operation. Peak VRAM
-  is also higher than the sum of the budgets, because of the operations' own working memory.
-  Size the budgets from a measured peak. Compression can make bootstrap stages very
-  different in size; under a small bootstrap budget, MRU may still reload every stage.
+  the keys of a hoisted rotation, a bootstrap stage, or the operands of an operation. Temporary
+  buffers can push usage above the budget. Size the limits from a measured peak.
+  Compressed bootstrap stages vary in size. Under a small bootstrap budget,
+  MRU may still reload every stage.
   Use `GetBootstrapCacheLoadedBytes()` to measure the actual transfer traffic.
 - **Rotation keys and bootstrap matrices need the budget before `LoadContext()`.** Only objects
   built under a finite budget keep the host copy they reload from. Calling these setters after
@@ -397,19 +425,231 @@ now, and `Pin*()` (the bootstrap cache has no `Pin*()`). Things to know:
 - **Host memory.** Evicted keys, matrices and ciphertexts keep snapshots in host RAM.
   Keys and matrices use page-locked buffers for fast reloads. Matrix row padding can make
   these snapshots larger than the compressed GPU payload.
-- **Measure with `Get*ResidentBytes()`, not `nvidia-smi`.** Freed VRAM goes back to FIDESlib's
-  allocator, not to the driver. `cc.TrimGPUMemoryPool()` returns idle slabs to the driver.
-  Counters report owned payload bytes; the allocator rounds small compressed limbs up to
-  at least 1 KiB, so its live/reserved bytes can be higher.
+- **Cache residency.** `Get*CacheResidentBytes()` reports object payloads.
+  Freed slices stay available for reuse. Call `cc.TrimGPUMemoryPool()` after
+  offloading a batch to return fully idle slabs to the driver.
 - **Shared limits.** Contexts built from identical parameters share one GPU context, and with
   it the rotation-key and bootstrap budgets.
 - **Freeing destroyed ciphertexts.** FIDESlib also keeps destroyed ciphertext polynomials for
   reuse. Set `FIDESLIB_AUX_POLY_CACHE_LIMIT=0` before starting Python to turn that off, or call
   `cc.ClearAuxiliaryPolyPool()`.
 
-To move one ciphertext by hand: `ct.Offload()` / `ct.Reload()` / `ct.IsOffloaded()`.
+For manual control use `ct.Offload()`, `ct.Reload()` and `ct.IsOffloaded()`.
+Set `params.SetCiphertextAutoload(True)` to reload manually offloaded ciphertexts on use.
 
 Each cache has its own test, `tests/test_{rotation_key,plaintext,ciphertext,bootstrap}_cache.py --all`.
+
+### Slab size
+
+The allocator reserves VRAM in slabs and divides them into reusable chunks.
+Set the target before starting Python. It applies to all contexts and GPUs
+in the process, independently of the VRAM budget and auxiliary polynomial cache.
+
+```bash
+FIDESLIB_SLAB_SIZE_MIB=64 python3 train.py
+```
+
+| Setting | Effect for pooled requests of at least 64 KiB |
+| --- | --- |
+| Unset, empty or `1024` | Default target of 1 GiB |
+| Positive integer | Target in MiB, rounded down to whole chunks with a minimum of one |
+| `0` | One chunk per slab, still cached for reuse |
+
+Smaller requests keep 1,024 rounded chunks per slab. Smaller slabs can make
+trimming more effective at the cost of more CUDA allocations.
+`FIDESLIB_DISABLE_SLAB_POOL=1` bypasses the pool and overrides the size setting.
+
+### Memory diagnostics
+
+`GetMemoryStats()` works on a loaded single-GPU context even with the planner disabled. To compare epochs, reset
+before each one. The snapshot is independent of later activity and does not
+wait for CUDA transfers. Reset preserves residency and learned plans.
+Run [the two-epoch example](examples/08_memory_stats.py) to compare a cold
+and a warm cache without enabling the planner.
+
+```python
+for epoch in epochs:
+    cc.ResetMemoryStats()
+    train_epoch(epoch)
+    m = cc.GetMemoryStats()
+    print(m.peakOperation, m.peakTrackedBytes, m.peakTemporaryBytes)
+    print(m.workingSetOperation, m.peakWorkingSetBytes)
+    print(m.peakExcessOperation, m.peakBudgetExcess, m.maxAdmissionShortfallBytes)
+    for name in ("rotationKeys", "bootstrap", "plaintexts", "ciphertexts"):
+        cache = getattr(m, name)
+        print(name, cache.residentBytes, cache.h2dTransfers, cache.h2dBytes,
+              cache.d2hTransfers, cache.d2hBytes, cache.prefetches)
+```
+
+- `trackedBytes` includes fixed context storage and live FIDESlib allocator bytes
+  across the device. `slabIdleBytes` is the unused part of `slabReservedBytes`.
+  Cache payloads and `auxiliaryPoolBytes` are already included in live memory.
+- `peakWorkingSetBytes` estimates the largest object payload needed by one call.
+  `peakTemporaryBytes` measures transient growth above both entry and exit.
+  Neither figure guarantees that a given physical VRAM size will suffice.
+- The worst shared budget excess splits into `peakExcessFixedBytes`,
+  `peakExcessEntryBytes`, `peakExcessGrowthBytes` and `peakExcessTemporaryBytes`.
+  A positive `maxAdmissionShortfallBytes` means demand eviction could not make
+  enough room. Check each cache's `pinnedBytes` and `unevictableBytes`.
+- Cache traffic counts submitted logical payloads, including prefetches, since
+  load or reset. Each transfer is one object or bootstrap block. Setup, decryption
+  and auxiliary tables are excluded.
+- `hostSnapshotBytes` covers retained cache snapshots including padded matrix rows.
+  `stagingHostBytes` covers transfer buffers. `pinnedHostBytes` is the page-locked
+  subset of both. These fields exclude application-owned objects and CPU encodings.
+  Call `ResetMemoryStats()` outside a named execution.
+
+## Memory planner
+
+The standard build includes the planner. After [setting a budget](#set-a-budget)
+and loading the context, give each repeated layer, batch or epoch a stable
+name. The first pass records accesses. Later passes can evict after last use
+and start reloads as early as capacity and dependencies allow. Scheduling uses
+graph steps, independent of elapsed time. Your computation runs on every pass.
+
+```python
+import fideslib_py as fhe
+
+cc.EnableMemoryPlanner(fhe.PlannerMode.Prefetch)
+for batch in batches:
+    with cc.Execution("layer"):
+        output = run_layer(batch)  # your existing computation using cc
+    stats = cc.GetMemoryPlannerStats("layer")
+    print(stats.replayed, stats.effectiveMode, stats.last.prefetches, stats.fallback)
+```
+
+The planner recognizes keys, bootstrap blocks, plaintexts and regular
+ciphertexts automatically. Calls outside the block use on-demand caching.
+`cc.DisableMemoryPlanner()` keeps the budgets and cache contents.
+
+| What you see | What to do |
+| --- | --- |
+| First pass in `Trace` | Run the same block again to use the recording. |
+| `sequence changed` | Give different sequences distinct names or wrap a smaller, stable part of the graph. |
+| `trace limit` | Shorten the block or pass `fhe.PlannerOptions(maxEvents=1 << 20)` as the second argument to `EnableMemoryPlanner`. The default limit of 262,144 applies separately to events and workspace allocations. |
+| Fewer prefetches than expected | Check `stats.fallback` and `stats.last.readyPrefetches`. Objects already resident need no upload. A replay can fall back to demand loads when a planned transfer no longer fits. |
+
+Try the [runnable example](examples/06_memory_planner.py) from the PyFIDESlib
+root using the Python interpreter you built with. The optional JSON file
+records access patterns and sizes.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python3 examples/06_memory_planner.py layer.json
+CUDA_VISIBLE_DEVICES=0 python3 examples/08_memory_stats.py
+CUDA_VISIBLE_DEVICES=0 python3 tests/test_memory_planner.py --all
+```
+
+See the [repeated graph benchmarks](benchmark/README.md#repeated-graphs-and-memory-planning)
+to compare on-demand caching, tracing, next-use eviction and prefetch.
+
+### Planner options and operand bindings
+
+- `cc.execution(name)` is an alias for `cc.Execution(name)`. Enter and exit on one
+  thread. The context manager propagates exceptions and discards the partial trace.
+  Arithmetic already performed, including in-place changes, is preserved. The manual
+  equivalents are `BeginExecution(name)`, `EndExecution()` and `AbortExecution()`.
+- Rotation keys, bootstrap blocks, plaintexts and regular ciphertexts are tracked
+  automatically. A weak reference lets the next pass prefetch a recurring external
+  object. Already resident inputs with unlimited cache and shared budgets are skipped
+  until a miss. The planner identifies a reused intermediate by its producer's output
+  position and always uses the current pass's result. The JSON trace flags learned
+  resources with `automatic` and inputs first resolved at demand with `late_bound`.
+- In a repeated epoch, overwriting a variable or dropping its last reference
+  lets the planner release an automatic intermediate at the next outer API
+  call. The JSON event `retire` marks this release without a download.
+  Keeping a Python reference preserves the value for later use. Explicitly
+  bound operands stay bound through segment exit.
+- A fresh input becomes known at its first call. If the previous batch is still alive,
+  a speculative upload may go unused. A mismatch stops prediction and records the new
+  sequence. A changing input needs two consecutive passes with the same object before
+  entry prefetch resumes. To prefetch a new batch immediately, call
+  `cc.BindPlannerCiphertext("input", batch)` before `with cc.Execution(...)`.
+- Explicit roles take precedence. Bind weights with `cc.BindPlannerPlaintext("weight", weight)`
+  before entry and intermediates with `cc.BindPlannerIntermediate("hidden", hidden)`
+  immediately after production. Keep an explicitly named input or weight alive, rebind
+  it or call `cc.UnbindPlannerOperand(role)` before the next segment. Replacing an object
+  under the same role and type preserves the plan. Changing the set of roles clears the
+  plans and statistics. Use `fhe.PlannerOptions(autoBindOperands=False)` for explicit
+  operand roles only.
+- `Trace` records the usual cache behavior. `NextUse`, the default mode when enabled,
+  selects rotation keys and bootstrap blocks for eviction using the recorded accesses.
+  `Prefetch` adds asynchronous transfers on one GPU with U64 limbs, pinned staging and
+  regular ciphertexts. At first use the GPU waits for the object's upload. A shape change or
+  insufficient capacity can force a demand load. Check `stats.fallback` for details.
+- Options are copied on enable. Use `lookahead` to cap the number of upcoming graph
+  steps, `maxInFlightBytes` to limit transfers and `maxPinnedBytes` to limit additional
+  operand staging. Set `rotationKeys`, `bootstrapBlocks`, `plaintexts` or `ciphertexts`
+  to `False` to disable prefetch for a family. Each cache keeps its own VRAM budget.
+- `stats.last` and `stats.total` contain the latest and cumulative counters.
+  `readerStreamWaits` counts first-use GPU dependencies for non-key uploads.
+  `transferHostWaits` counts blocking transfer waits under memory pressure, for staging
+  reuse or on CPU access to a pending download. Finish and abort drain outstanding
+  copies separately. `stats.reusedTransferPlan` indicates reuse of compiled commands. Exported JSON
+  reveals access patterns and sizes. `ClearExecutionPlans()` clears the records and
+  `DisableMemoryPlanner()` also disables tracking. Both keep the cache contents.
+
+### Shared budget and workspace
+
+You can retune the total and safety margin between executions. After a pass,
+inspect the planner's estimate with `cc.GetMemoryPlannerStats("layer")`.
+
+```python
+stats = cc.GetMemoryPlannerStats("layer")
+print(stats.peakWorkspaceBytes, stats.peakBudgetExcess,
+      stats.last.globalEvictions, stats.last.workspaceReuses)
+```
+
+Ordinary calls and the first named pass use the same eviction policy. FIDESlib
+first tries the requesting cache, then the others. Keys, plaintexts and ciphertexts
+use LRU and bootstrap blocks use MRU. Unbound operands participate as well.
+Outside named executions the budget accounts for live allocator bytes, fixed
+context tables and top-limb buffers. `cc.DisableMemoryPlanner()` leaves the
+budget and individual limits in effect. Within a named execution,
+`stats.last.globalEvictions` counts evictions due to the shared budget.
+
+The first pass records workspace peaks by graph marker. Prefetch replays share
+the remaining space across caches, subject to their individual limits. The
+planner can release an object before a peak and reload it as early as the
+recorded dependencies and capacity allow. No time estimates enter the schedule.
+The limit is soft. Fixed allocations, pinned objects and everything required
+by one operation must fit together, including its workspace and outputs.
+The first pass cannot anticipate a new workspace peak.
+
+`unmanagedBytes` covers the initial live allocator footprint outside managed
+payloads plus context tables and top-limb buffers. `peakPlannedBytes` includes
+managed objects and incremental workspace. `peakBudgetExcess` measures the
+maximum excess above the total less the margin. Allow additional headroom
+for idle slabs, fragmentation, CUDA and other users of the GPU.
+
+Use `fhe.PlannerOptions(profileWorkspace=True)` to measure without a limit.
+Profiling adds `node` events, `workspace_peak_bytes` and `workspace_allocations`
+to JSON. By default, replays prefer free slab slices assigned to disjoint
+lifetimes. Set `reuseWorkspace=False` to disable these hints. The allocator
+retains its CUDA stream dependencies in either case.
+
+To check overlap on your GPU, run the [operand example](examples/07_planner_overlap.py).
+It keeps rotation keys resident and prefetches the second operand of an addition while
+an independent rotation runs. After the recording pass, inspect the nonblocking stream's
+H2D copies alongside the rotation kernels. The counters describe dependencies. Only a
+timeline can show how much work ran concurrently.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 nsys profile --sample=none --trace=cuda,nvtx \
+    -o build/overlap python3 examples/07_planner_overlap.py
+```
+
+### Building against a local FIDESlib checkout
+
+For development, override the pinned source with a sibling checkout.
+CMake reports whether the selected version provides the planner. All build
+trees write to the same package for a given Python minor version. A checkout
+without `api/MemoryPlanner.hpp` produces an extension without planner bindings.
+Install `uv` to regenerate the type stubs during the build.
+
+```bash
+PYFIDESLIB_BUILD_DIR=build/planner ./build.sh python3 \
+    -DFETCHCONTENT_SOURCE_DIR_FIDESLIB="$(realpath ../FIDESlib)" -DFIDESLIB_ARCH=auto
+```
 
 ## Profiling with Nsight Systems
 

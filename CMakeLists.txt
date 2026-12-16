@@ -25,7 +25,8 @@ if (NOT DEFINED FIDESLIB_GIT_TAG)
     # timelines are opt-in (FIDESLIB_NVTX_LIFETIMES); device ciphertext copies are ordered on the GPU
     # instead of blocking the host. FIDESLIB_DISABLE_SLAB_POOL selects CUDA's allocator directly,
     # and fatal CUDA checks exit with a nonzero status.
-    set(FIDESLIB_GIT_TAG "322492f8b5ac85b4357fe630ec84c16baa0845e0")
+    # Includes the shared VRAM budget, memory planner, diagnostics and configurable slab sizes.
+    set(FIDESLIB_GIT_TAG "8937280d38fcd4472a9feb2cbbe98b50ae0395d9")
 endif ()
 
 # Library only: skip FIDESlib's own test/benchmark suites (and their gtest/benchmark fetches).
@@ -54,6 +55,15 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(pybind11)
 
 pybind11_add_module(_core src/bindings.cpp)
+
+# Keep overrides pointing to older FIDESlib checkouts buildable without the planner.
+if (EXISTS "${fideslib_SOURCE_DIR}/api/MemoryPlanner.hpp")
+    target_sources(_core PRIVATE src/memory_planner.cpp)
+    target_compile_definitions(_core PRIVATE PYFIDESLIB_MEMORY_PLANNER)
+    message(STATUS "Memory planner enabled from ${fideslib_SOURCE_DIR}")
+else ()
+    message(STATUS "Memory planner unavailable in ${fideslib_SOURCE_DIR}")
+endif ()
 
 # Internal GPU helpers need src/; public API and OpenFHE includes come from fideslib.
 target_include_directories(_core PRIVATE "${fideslib_SOURCE_DIR}/src")

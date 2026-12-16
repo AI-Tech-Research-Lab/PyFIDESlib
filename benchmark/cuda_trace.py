@@ -14,17 +14,29 @@ def summarize(db):
     # Sweep interval endpoints. Concurrent copy engines and streams contribute wall time once.
     events = [(t, dc, 0) for start, end, _, _ in copies for t, dc in ((start, 1), (end, -1))]
     events += [(t, 0, dk) for start, end in kernels for t, dk in ((start, 1), (end, -1))]
-    copying = computing = exposed = copy_ns = 0
+    copying = computing = exposed = copy_ns = idle_ns = 0
     prev = min(t for t, _, _ in events)
     for t, dc, dk in sorted(events):
         if copying:
             copy_ns += t - prev
             if not computing:
                 exposed += t - prev
+        elif not computing:
+            idle_ns += t - prev
         copying += dc
         computing += dk
         prev = t
-    return {"copy_without_kernel_ms": exposed / 1e6, "copy_active_ms": copy_ns / 1e6,
+    # Host synchronization may overlap device work. Keep it separate from GPU gaps.
+    syncs = list(db.execute("""
+        SELECT s.value, r.end - r.start
+        FROM CUPTI_ACTIVITY_KIND_RUNTIME r JOIN StringIds s ON r.nameId = s.id
+        WHERE s.value LIKE 'cuda%Synchronize%' OR s.value LIKE 'cudaStreamWaitEvent%'
+    """))
+    return {"host_sync_ms": sum(ns for name, ns in syncs if "Synchronize" in name) / 1e6,
+            "device_sync_calls": sum(name.startswith("cudaDeviceSynchronize") for name, _ in syncs),
+            "stream_wait_calls": sum(name.startswith("cudaStreamWaitEvent") for name, _ in syncs),
+            "no_kernel_or_host_copy_ms": idle_ns / 1e6,
+            "copy_without_kernel_ms": exposed / 1e6, "copy_active_ms": copy_ns / 1e6,
             "h2d_bytes": sum(n for _, _, k, n in copies if k == 1),
             "d2h_bytes": sum(n for _, _, k, n in copies if k == 2)}
 
