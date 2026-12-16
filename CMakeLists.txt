@@ -25,8 +25,9 @@ if (NOT DEFINED FIDESLIB_GIT_TAG)
     # timelines are opt-in (FIDESLIB_NVTX_LIFETIMES); device ciphertext copies are ordered on the GPU
     # instead of blocking the host. FIDESLIB_DISABLE_SLAB_POOL selects CUDA's allocator directly,
     # and fatal CUDA checks exit with a nonzero status.
-    # Includes the shared VRAM budget, memory planner, diagnostics and configurable slab sizes.
-    set(FIDESLIB_GIT_TAG "8937280d38fcd4472a9feb2cbbe98b50ae0395d9")
+    # Includes the shared VRAM budget, diagnostics, configurable slab sizes and a planner
+    # that defaults to Prefetch when enabled and records traces without a fixed event cap.
+    set(FIDESLIB_GIT_TAG "c7831205d0db1483b8618bd9ee9f0f64b4054cb0")
 endif ()
 
 # Library only: skip FIDESlib's own test/benchmark suites (and their gtest/benchmark fetches).

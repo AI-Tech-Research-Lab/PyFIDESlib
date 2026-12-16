@@ -31,7 +31,7 @@ def main():
     source = cc.Encrypt(keys.publicKey, weight)
     cc.EvalRotate(source, 1)
     cc.SetRotationKeyCache(3 * cc.GetRotationKeyCacheResidentBytes())
-    cc.EnableMemoryPlanner(fhe.PlannerMode.Prefetch)
+    cc.EnableMemoryPlanner()  # Prefetch
 
     for step in range(1, 4):
         batch = cc.EvalAdd(source, float(step))

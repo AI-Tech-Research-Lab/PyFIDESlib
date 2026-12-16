@@ -34,7 +34,7 @@ class PlannerTests(unittest.TestCase):
         self.cc.SetRotationKeyCache(3 * self.size)
         self.cc.SetCiphertextCache(None)
         self.cc.SetPlaintextCache(None)
-        self.cc.EnableMemoryPlanner(fhe.PlannerMode.Prefetch)
+        self.cc.EnableMemoryPlanner()
 
     def tearDown(self):
         self.cc.DisableMemoryPlanner()
@@ -193,6 +193,19 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(any("EvalRotate" in e.get("operation", "") for e in trace["events"]))
         cc.SetVRAMBudget(None)
         self.assertIsNone(cc.GetVRAMBudget())
+
+    def test_default_mode_prefetches_on_replay(self):
+        self.assertFalse(hasattr(fhe.PlannerOptions(), "maxEvents"))
+        cc = self.cc
+        for mode in (fhe.PlannerMode.Trace, fhe.PlannerMode.Prefetch):
+            cc.OffloadRotationKeys()
+            with cc.Execution("default"):
+                for index in (1, 2):
+                    cc.EvalRotate(self.input, index)
+            stats = cc.GetMemoryPlannerStats("default")
+            self.assertEqual(stats.effectiveMode, mode, stats.fallback)
+        self.assertEqual(stats.last.rotationPrefetches, 2)
+        self.assertEqual(stats.last.loads, 0)
 
     def test_native_cycle(self):
         # Same five-key sequence and three-key cache as the C++ planner example.

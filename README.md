@@ -510,7 +510,7 @@ graph steps, independent of elapsed time. Your computation runs on every pass.
 ```python
 import fideslib_py as fhe
 
-cc.EnableMemoryPlanner(fhe.PlannerMode.Prefetch)
+cc.EnableMemoryPlanner()  # Prefetch
 for batch in batches:
     with cc.Execution("layer"):
         output = run_layer(batch)  # your existing computation using cc
@@ -522,11 +522,16 @@ The planner recognizes keys, bootstrap blocks, plaintexts and regular
 ciphertexts automatically. Calls outside the block use on-demand caching.
 `cc.DisableMemoryPlanner()` keeps the budgets and cache contents.
 
+Events and workspace allocations are recorded in host RAM with no fixed
+count limit. Each completed trace replaces the previous one for that name.
+Reuse names across iterations and call `cc.ClearExecutionPlans()` between
+runs to release stored plans. Remove `maxEvents` from older `PlannerOptions`
+calls when upgrading.
+
 | What you see | What to do |
 | --- | --- |
 | First pass in `Trace` | Run the same block again to use the recording. |
 | `sequence changed` | Give different sequences distinct names or wrap a smaller, stable part of the graph. |
-| `trace limit` | Shorten the block or pass `fhe.PlannerOptions(maxEvents=1 << 20)` as the second argument to `EnableMemoryPlanner`. The default limit of 262,144 applies separately to events and workspace allocations. |
 | Fewer prefetches than expected | Check `stats.fallback` and `stats.last.readyPrefetches`. Objects already resident need no upload. A replay can fall back to demand loads when a planned transfer no longer fits. |
 
 Try the [runnable example](examples/06_memory_planner.py) from the PyFIDESlib
@@ -571,9 +576,11 @@ to compare on-demand caching, tracing, next-use eviction and prefetch.
   under the same role and type preserves the plan. Changing the set of roles clears the
   plans and statistics. Use `fhe.PlannerOptions(autoBindOperands=False)` for explicit
   operand roles only.
-- `Trace` records the usual cache behavior. `NextUse`, the default mode when enabled,
-  selects rotation keys and bootstrap blocks for eviction using the recorded accesses.
-  `Prefetch` adds asynchronous transfers on one GPU with U64 limbs, pinned staging and
+- The planner stays off until enabled. `cc.EnableMemoryPlanner()` selects
+  `Prefetch`. Use `cc.EnableMemoryPlanner(fhe.PlannerMode.NextUse)` for predictive
+  eviction of rotation keys and bootstrap blocks with on-demand loads.
+  `Trace` records the usual cache behavior. `Prefetch` adds asynchronous
+  transfers on one GPU with U64 limbs, pinned staging and
   regular ciphertexts. At first use the GPU waits for the object's upload. A shape change or
   insufficient capacity can force a demand load. Check `stats.fallback` for details.
 - Options are copied on enable. Use `lookahead` to cap the number of upcoming graph

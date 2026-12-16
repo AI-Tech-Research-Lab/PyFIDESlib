@@ -447,7 +447,7 @@ class CryptoContext:
         ...
     def Enable(self, feature: PKESchemeFeature) -> None:
         ...
-    def EnableMemoryPlanner(self, mode: PlannerMode = PlannerMode.NextUse, options: PlannerOptions | None = None) -> None:
+    def EnableMemoryPlanner(self, mode: PlannerMode = PlannerMode.Prefetch, options: PlannerOptions | None = None) -> None:
         ...
     def Encrypt(self, publicKey: PublicKey, plaintext: Plaintext) -> Ciphertext:
         ...
@@ -817,14 +817,13 @@ class PlannerOptions:
     bootstrapBlocks: bool
     ciphertexts: bool
     lookahead: int
-    maxEvents: int
     maxInFlightBytes: int
     maxPinnedBytes: int
     plaintexts: bool
     profileWorkspace: bool
     reuseWorkspace: bool
     rotationKeys: bool
-    def __init__(self, *, maxEvents: int = 262144, lookahead: int = 18446744073709551615, maxInFlightBytes: int = 18446744073709551615, rotationKeys: bool = True, bootstrapBlocks: bool = True, plaintexts: bool = True, ciphertexts: bool = True, maxPinnedBytes: int = 268435456, profileWorkspace: bool = False, reuseWorkspace: bool = True, autoBindOperands: bool = True) -> None:
+    def __init__(self, *, lookahead: int = 18446744073709551615, maxInFlightBytes: int = 18446744073709551615, rotationKeys: bool = True, bootstrapBlocks: bool = True, plaintexts: bool = True, ciphertexts: bool = True, maxPinnedBytes: int = 268435456, profileWorkspace: bool = False, reuseWorkspace: bool = True, autoBindOperands: bool = True) -> None:
         ...
 class CacheMemoryStats:
     @property

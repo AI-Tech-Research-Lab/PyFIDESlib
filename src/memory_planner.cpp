@@ -62,14 +62,20 @@ void BindMemoryPlanner(py::module_& m, py::class_<CC, std::shared_ptr<CC>>& cc) 
 
 	constexpr PlannerOptions defaults{};
 	py::class_<PlannerOptions>(m, "PlannerOptions", "Prefetch limits in graph steps and bytes. Options are copied on enable.")
-		.def(py::init<size_t, size_t, size_t, bool, bool, bool, bool, size_t, bool, bool, bool>(), py::kw_only(),
-			 py::arg("maxEvents") = defaults.maxEvents, py::arg("lookahead") = defaults.lookahead,
+		.def(py::init([](size_t lookahead, size_t maxInFlightBytes, bool rotationKeys, bool bootstrapBlocks,
+						 bool plaintexts, bool ciphertexts, size_t maxPinnedBytes, bool profileWorkspace,
+						 bool reuseWorkspace, bool autoBindOperands) {
+			// Bind by name so an older native checkout cannot shift positional fields.
+			return PlannerOptions{ .lookahead = lookahead, .maxInFlightBytes = maxInFlightBytes,
+				.rotationKeys = rotationKeys, .bootstrapBlocks = bootstrapBlocks, .plaintexts = plaintexts,
+				.ciphertexts = ciphertexts, .maxPinnedBytes = maxPinnedBytes, .profileWorkspace = profileWorkspace,
+				.reuseWorkspace = reuseWorkspace, .autoBindOperands = autoBindOperands };
+		}), py::kw_only(), py::arg("lookahead") = defaults.lookahead,
 			 py::arg("maxInFlightBytes") = defaults.maxInFlightBytes, py::arg("rotationKeys") = defaults.rotationKeys,
 			 py::arg("bootstrapBlocks") = defaults.bootstrapBlocks, py::arg("plaintexts") = defaults.plaintexts,
 			 py::arg("ciphertexts") = defaults.ciphertexts, py::arg("maxPinnedBytes") = defaults.maxPinnedBytes,
 			 py::arg("profileWorkspace") = defaults.profileWorkspace, py::arg("reuseWorkspace") = defaults.reuseWorkspace,
 			 py::arg("autoBindOperands") = defaults.autoBindOperands)
-		.def_readwrite("maxEvents", &PlannerOptions::maxEvents)
 		.def_readwrite("lookahead", &PlannerOptions::lookahead)
 		.def_readwrite("maxInFlightBytes", &PlannerOptions::maxInFlightBytes)
 		.def_readwrite("rotationKeys", &PlannerOptions::rotationKeys)
@@ -195,7 +201,7 @@ void BindMemoryPlanner(py::module_& m, py::class_<CC, std::shared_ptr<CC>>& cc) 
 		.def("ResetMemoryStats", &CC::ResetMemoryStats, "Reset peaks and traffic without flushing the caches.", nogil)
 		.def("EnableMemoryPlanner", [](CC& cc, PlannerMode mode, std::optional<PlannerOptions> options) {
 			cc.EnableMemoryPlanner(mode, options.value_or(PlannerOptions{}));
-		}, py::arg("mode") = PlannerMode::NextUse, py::arg("options") = py::none(), nogil)
+		}, py::arg("mode") = PlannerMode::Prefetch, py::arg("options") = py::none(), nogil)
 		.def("DisableMemoryPlanner", &CC::DisableMemoryPlanner, nogil)
 		.def("ClearExecutionPlans", &CC::ClearExecutionPlans, nogil)
 		.def("BindPlannerPlaintext", &CC::BindPlannerPlaintext, py::arg("role"), py::arg("plaintext"), nogil)
