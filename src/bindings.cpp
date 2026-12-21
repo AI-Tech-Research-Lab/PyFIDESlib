@@ -18,9 +18,6 @@
 
 #include <fideslib.hpp>
 #include <Serialize.hpp>
-#ifdef PYFIDESLIB_MEMORY_PLANNER
-#include "Memory/OperandScope.hpp"
-#endif
 #include "CudaUtils.cuh"
 #include "CKKS/Context.cuh"
 #include "CKKS/Ciphertext.cuh"
@@ -49,16 +46,6 @@ using PubK	= PublicKey<DCRTPoly>;
 using PrivK = PrivateKey<DCRTPoly>;
 using KP	= KeyPair<DCRTPoly>;
 using Params = CCParams<CryptoContextCKKSRNS>;
-
-#ifdef PYFIDESLIB_MEMORY_PLANNER
-void BindMemoryPlanner(py::module_& m, py::class_<CC, std::shared_ptr<CC>>& cc);
-using OperandScope = fideslib::memory::OperandScope;
-#else
-struct OperandScope {
-	explicit OperandScope(CC&) {}
-	void output(const Ct&) {}
-};
-#endif
 
 namespace {
 constexpr auto nogil = py::call_guard<py::gil_scoped_release>();
@@ -94,7 +81,6 @@ void EvalLinearWSumMutable(Ct& dest, uint32_t n, std::vector<Ct> ctxs, std::vect
 	if (n == 0 || ctxs.size() < n || weights.size() < n)
 		throw py::value_error("evalLinearWSumMutable: n must be positive and both sequences must contain at least n entries");
 	auto cc = dest->parent_context;
-	OperandScope operands(*cc);
 	for (uint32_t i = 0; i < n; ++i) {
 		if (!ctxs[i] || ctxs[i]->parent_context != cc)
 			throw py::value_error("evalLinearWSumMutable: inputs must be non-null ciphertexts from the destination's context");
@@ -232,7 +218,6 @@ Ct EvalSumCols(CC& cc, const Ct& ct, uint32_t numCols) {
 }
 
 std::vector<Ct> EvalFastRotations(CC& cc, Ct ct, const std::vector<int32_t>& indices) {
-	OperandScope operands(cc);
 	CheckCiphertext(cc, ct);
 	if (indices.empty())
 		return {};
@@ -253,7 +238,6 @@ void DotProductPt(Ct& dest, std::vector<Ct> ctxs, std::vector<Pt> pts) {
 		if (!pts[i] || pts[i]->parent_context.get() != &cc)
 			throw py::value_error("dotProductPt: plaintexts must be non-null and belong to the destination's context");
 	}
-	OperandScope operands(cc);
 	PlaintextCacheHold hold(cc);
 	cc.LoadCiphertext(dest);
 	for (auto& ct : ctxs)
@@ -315,7 +299,6 @@ void ConvolutionTransformInPlace(CC& cc, Ct ct, int gStep, int bStep, std::vecto
 	for (const auto& pt : pts)
 		if (!pt || pt->parent_context.get() != &cc)
 			throw py::value_error("ConvolutionTransformInPlace: plaintexts must be non-null and belong to this context");
-	OperandScope operands(cc);
 	PlaintextCacheHold hold(cc);
 	cc.LoadCiphertext(ct);
 	auto input = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(ct->gpu));
@@ -338,7 +321,6 @@ void ConvolutionTransformInPlace(CC& cc, Ct ct, int gStep, int bStep, std::vecto
 // Z[X]/(X^N + 1), with power taken mod 2N (X^N = -1). FIDESlib's API layer does not wrap it, so
 // dispatch to OpenFHE on CPU and to CKKS::Ciphertext::multMonomial on GPU, as its in-place ops do.
 void MultByMonomialInPlace(CC& cc, Ct ct, uint32_t power) {
-	OperandScope operands(cc);
 	CheckCiphertextContext(cc, ct);
 	// The GPU kernel handles powers in [0, 2N) only; OpenFHE reduces mod 2N itself.
 	power %= 2 * cc.GetRingDimension();
@@ -354,14 +336,12 @@ void MultByMonomialInPlace(CC& cc, Ct ct, uint32_t power) {
 }
 
 Ct MultByMonomial(CC& cc, Ct ct, uint32_t power) {
-	OperandScope operands(cc);
 	CheckCiphertextContext(cc, ct);
 	// Make the input resident first, as EvalMult(ct, scalar) does, so the clone copies device data.
 	if (!cc.devices.empty())
 		cc.LoadCiphertext(ct);
 	Ct result = ct->Clone();
 	MultByMonomialInPlace(cc, result, power);
-	operands.output(result);
 	return result;
 }
 
@@ -370,7 +350,6 @@ Ct MultByMonomial(CC& cc, Ct ct, uint32_t power) {
 // does not wrap CKKS::Ciphertext::conjugate, whose key lookup skips the presence check for this
 // index, so the key is checked here first.
 Ct EvalConjugate(CC& cc, Ct ct) {
-	OperandScope operands(cc);
 	CheckCiphertext(cc, ct);
 	if (!cc.loaded)
 		throw std::runtime_error("EvalConjugate: the GPU context is not loaded; call LoadContext first");
@@ -388,7 +367,6 @@ Ct EvalConjugate(CC& cc, Ct ct) {
 	auto output = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(result->gpu));
 	auto input = std::static_pointer_cast<GPUCt>(cc.GetDeviceCiphertext(ct->gpu));
 	output->conjugate(*input);
-	operands.output(result);
 	return result;
 }
 } // namespace
@@ -463,6 +441,7 @@ PYBIND11_MODULE(_core, m) {
 		.value("UNIFORM_TERNARY", UNIFORM_TERNARY)
 		.value("SPARSE_TERNARY", SPARSE_TERNARY)
 		.value("SPARSE_ENCAPSULATED", SPARSE_ENCAPSULATED)
+		.value("HYBRID_TERNARY", HYBRID_TERNARY)
 		.export_values();
 
 	py::enum_<SecurityLevel>(m, "SecurityLevel")
@@ -473,6 +452,10 @@ PYBIND11_MODULE(_core, m) {
 		.value("HEStd_192_quantum", HEStd_192_quantum)
 		.value("HEStd_256_quantum", HEStd_256_quantum)
 		.value("HEStd_NotSet", HEStd_NotSet)
+		.value("HEORG24_128", HEORG24_128)
+		.value("HEORG24_192", HEORG24_192)
+		.value("HEORG24_256", HEORG24_256)
+		.value("HE_SPARSE_H192_128", HE_SPARSE_H192_128)
 		.export_values();
 
 	// ---- Keys ----
@@ -578,11 +561,7 @@ PYBIND11_MODULE(_core, m) {
 
 	// ---- CryptoContext ----
 
-	py::class_<CC, std::shared_ptr<CC>> context(m, "CryptoContext");
-#ifdef PYFIDESLIB_MEMORY_PLANNER
-	BindMemoryPlanner(m, context);
-#endif
-	context
+	py::class_<CC, std::shared_ptr<CC>>(m, "CryptoContext")
 		// Setup
 		.def("Enable", py::overload_cast<PKESchemeFeature>(&CC::Enable), py::arg("feature"))
 		.def("GetCyclotomicOrder", &CC::GetCyclotomicOrder)
@@ -649,6 +628,27 @@ PYBIND11_MODULE(_core, m) {
 			auto& gpu = std::any_cast<FIDESlib::CKKS::Context&>(cc.gpu);
 			gpu->clearAuxilarPoly();
 		})
+		// Per-device allocator budget and single-GPU transfer scheduling.
+		.def("SetVRAMBudget", [](CC& cc, std::optional<size_t> bytes) {
+			cc.SetVRAMBudget(bytes.value_or(SIZE_MAX));
+		}, py::arg("bytes"), "Set the soft limit per GPU before LoadContext. None disables the limit.", nogil)
+		.def("GetVRAMBudget", [](const CC& cc) -> std::optional<size_t> {
+			const auto bytes = cc.GetVRAMBudget();
+			return bytes == SIZE_MAX ? std::nullopt : std::optional<size_t>(bytes);
+		})
+		.def("GetVRAMStats", &CC::GetVRAMStats,
+			"First GPU in bytes: allocator budget, reserved, peak reserved, idle pool memory.", nogil)
+		.def("ResetVRAMPeak", &CC::ResetVRAMPeak, "Reset the reserved memory peak on each device.", nogil)
+		.def("BeginMemoryStep", &CC::BeginMemoryStep, py::arg("kind"),
+			"Begin a repeated step. On one GPU, reuse the previous key and bootstrap access sequence for this kind.", nogil)
+		.def("GetMemoryScheduleStats", &CC::GetMemoryScheduleStats,
+			"Cumulative accesses, in-order accesses, key and group prefetches, prefetch evictions, allocator evictions.", nogil)
+		.def("GetRotationKeyLoadStats", &CC::GetRotationKeyLoadStats,
+			"Synchronous loads, load seconds, prefetches, wait seconds, synchronously loaded bytes.", nogil)
+		.def("GetCiphertextTransferStats", &CC::GetCiphertextTransferStats,
+			"Offloads, offload seconds, reloads, reload seconds, offloaded bytes.", nogil)
+		.def("GetPlaintextLoadedBytes", &CC::GetPlaintextLoadedBytes)
+		.def("GetPlaintextReloadedBytes", &CC::GetPlaintextReloadedBytes)
 		// Rotation-key VRAM cache. Rotation keys are by far the largest permanent VRAM
 		// tenant (3.8 MiB/key at logN=13 L=6 dnum=3, 24 MiB at logN=15 L=11, 132 MiB at
 		// logN=17 L=15; a bootstrappable context needs hundreds). A byte budget keeps only the
@@ -856,13 +856,11 @@ PYBIND11_MODULE(_core, m) {
 		.def("EvalAddInPlace", [](CC& cc, Ct& a, Pt b) { cc.EvalAddInPlace(a, b); }, nogil)
 		.def("EvalAddInPlace", [](CC& cc, Ct& a, double b) { cc.EvalAddInPlace(a, b); }, nogil)
 		.def("EvalAddMany", [](CC& cc, std::vector<Ct> cts) {
-			OperandScope operands(cc);
 			CheckCiphertextList(cc, cts, false);
 			// A singleton returns an independent clone.
 			return cts.size() == 1 ? cts.front()->Clone() : cc.EvalAddMany(cts);
 		}, py::arg("ciphertexts"), "Sum a nonempty list, preserving inputs. A singleton returns an independent clone.", nogil)
 		.def("EvalAddManyInPlace", [](CC& cc, std::vector<Ct> cts) {
-			OperandScope operands(cc);
 			CheckCiphertextList(cc, cts, true);
 			cc.EvalAddManyInPlace(cts);
 		}, py::arg("ciphertexts"), "Reduce a nonempty list into ciphertexts[0]. Other inputs may also be modified. "
@@ -973,6 +971,11 @@ PYBIND11_MODULE(_core, m) {
 		// Rotations
 		.def("EvalRotate", &CC::EvalRotate, py::arg("ciphertext"), py::arg("index"), nogil)
 		.def("EvalRotateInPlace", &CC::EvalRotateInPlace, py::arg("ciphertext"), py::arg("index"), nogil)
+		.def("MakeRoomForRotations", [](CC& cc, const Ct& ct, const std::vector<int32_t>& indices, bool normalize) {
+			CheckCiphertextContext(cc, ct);
+			cc.MakeRoomForRotations(ct, indices, normalize);
+		}, py::arg("ciphertext"), py::arg("indices"), py::arg("normalize") = true,
+			"Load the input and make room for a hoisted rotation batch. EvalFastRotation does this automatically.", nogil)
 		.def("EvalFastRotation", &EvalFastRotations, py::arg("ciphertext"), py::arg("indices"),
 			 "Return GPU hoisted rotations in the order of indices. No precomputation handle is needed. "
 			 "Zero indices return independent copies; the input is preserved.", nogil)
@@ -1036,13 +1039,13 @@ PYBIND11_MODULE(_core, m) {
 			py::arg("levelBudget") = std::vector<uint32_t>{ 5, 4 },
 			py::arg("dim1") = std::vector<uint32_t>{ 0, 0 }, py::arg("slots") = 0,
 			"Precompute FE functional bootstrapping before LoadContext. Requires HYBRID and "
-			"FirstModSize == ScalingModSize + 1; reserves the bootstrap mode for this slot count.", nogil)
+			"FirstModSize == ScalingModSize + 1; can share a slot count with standard bootstrapping.", nogil)
 		.def("EvalFEFuncBootstrap", [](CC& cc, const Ct& ct, const std::vector<std::complex<double>>& coefficients) {
 			CheckCiphertextContext(cc, ct);
 			return cc.EvalFEFuncBootstrap(ct, coefficients);
 		}, py::arg("ciphertext"), py::arg("coefficients"),
 			"Refresh and evaluate Fourier-extension coefficients (c_0 first) on slots in [-1/2, 1/2). "
-			"Preserves the input and returns real function values on CPU or GPU.", nogil)
+			"Preserves the input. COMPLEX evaluates the real and imaginary parts independently.", nogil)
 		.def("EvalFEFuncBootstrapPrecompute", [](CC& cc, const Ct& ct, const std::vector<std::complex<double>>& coefficients) {
 			CheckCiphertextContext(cc, ct);
 			return cc.EvalFEFuncBootstrapPrecompute(ct, coefficients);

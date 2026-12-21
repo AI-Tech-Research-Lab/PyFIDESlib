@@ -19,15 +19,9 @@ if (NOT DEFINED FIDESLIB_REPOSITORY)
     set(FIDESLIB_REPOSITORY "git@github.com:AI-Tech-Research-Lab/FIDESlib.git")
 endif ()
 if (NOT DEFINED FIDESLIB_GIT_TAG)
-    # FIDESlib 2.2.0 / patched OpenFHE 1.6.1, with FE functional bootstrapping, VRAM caches and the
-    # OpenFHE EvalSum family; standard and FE functional bootstrapping can share a slot count;
-    # CKKS plaintext encoding finishes on the GPU by default (SetGPUPlaintextEncoding); NVTX memory
-    # timelines are opt-in (FIDESLIB_NVTX_LIFETIMES); device ciphertext copies are ordered on the GPU
-    # instead of blocking the host. FIDESLIB_DISABLE_SLAB_POOL selects CUDA's allocator directly,
-    # and fatal CUDA checks exit with a nonzero status.
-    # Includes the shared VRAM budget, diagnostics, configurable slab sizes and a planner
-    # that defaults to Prefetch when enabled and records traces without a fixed event cap.
-    set(FIDESLIB_GIT_TAG "c7831205d0db1483b8618bd9ee9f0f64b4054cb0")
+    # FIDESlib 2.2.0 with per-device VRAM budgets, memory steps and the
+    # OpenFHE 1.6.2 backports on top of the vendored 1.6.1 release.
+    set(FIDESLIB_GIT_TAG "3f2cd78b98bf18902ff1f8e864235af6b8bc9f7a")
 endif ()
 
 # Library only: skip FIDESlib's own test/benchmark suites (and their gtest/benchmark fetches).
@@ -57,13 +51,13 @@ FetchContent_MakeAvailable(pybind11)
 
 pybind11_add_module(_core src/bindings.cpp)
 
-# Keep overrides pointing to older FIDESlib checkouts buildable without the planner.
-if (EXISTS "${fideslib_SOURCE_DIR}/api/MemoryPlanner.hpp")
-    target_sources(_core PRIVATE src/memory_planner.cpp)
-    target_compile_definitions(_core PRIVATE PYFIDESLIB_MEMORY_PLANNER)
-    message(STATUS "Memory planner enabled from ${fideslib_SOURCE_DIR}")
-else ()
-    message(STATUS "Memory planner unavailable in ${fideslib_SOURCE_DIR}")
+# OpenFHE 1.6.1 reports the same version with and without the required backports.
+file(STRINGS "${OPENFHE_INSTALL_PREFIX}/include/openfhe/pke/scheme/ckksrns/ckksrns-fhe.h"
+     stc_accessor REGEX "GetStCFirstAutoIteration")
+if (NOT stc_accessor)
+    message(FATAL_ERROR "The installed OpenFHE lacks the required FIDESlib backports. "
+        "Use a fresh build directory (PYFIDESLIB_BUILD_DIR=build/current ./build.sh) "
+        "or rebuild the selected checkout's patched OpenFHE.")
 endif ()
 
 # Internal GPU helpers need src/; public API and OpenFHE includes come from fideslib.

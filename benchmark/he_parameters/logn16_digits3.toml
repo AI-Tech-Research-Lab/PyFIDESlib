@@ -17,6 +17,5 @@ at_levels = [19, 15, 12]
 # Highest Fourier harmonic d in cos(πx) + 0.25 cos(dπx).
 fe_fbt_degree = 5
 
-# FE-FBT spends SlotsToCoeffs levels before the modulus raise. Start at its
-# deepest valid input (mult_depth - 4 - 2).
+# FE-FBT input levels for comparison across runs. Maximum here is mult_depth - 4.
 fe_fbt_at_levels = [14, 10, 7]

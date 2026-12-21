@@ -8,7 +8,7 @@
 # PYFIDESLIB_BUILD_DIR selects a separate build tree for a local native checkout.
 #
 # First run compiles FIDESlib's vendored OpenFHE from scratch (~10-30 min); later runs are fast
-# since OpenFHE is only rebuilt when missing or incompatible with the pinned FIDESlib.
+# since OpenFHE is only rebuilt when missing or explicitly requested.
 set -e
 cd "$(dirname "$0")"
 
@@ -29,7 +29,6 @@ if command -v uv >/dev/null 2>&1; then
   echo "Regenerating stubs (fideslib_py/_core.pyi)..."
   PYTHONPATH="$PWD" uv tool run --python "$PY" --with numpy --from pybind11-stubgen \
     pybind11-stubgen fideslib_py._core --numpy-array-use-type-var \
-    --enum-class-locations 'PlannerMode:fideslib_py._core' \
     --enum-class-locations 'SerType:fideslib_py._core' \
     --enum-class-locations 'SecretKeyDist:fideslib_py._core' -o .
   "$PY" - <<'PY'

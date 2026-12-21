@@ -52,7 +52,7 @@ def main():
         cc.LoadContext(keys.publicKey)
 
     x = [-0.45, -0.3, -0.15, 0.0, 0.1, 0.2, 0.35, 0.45]
-    pt = cc.MakeCKKSPackedPlaintext(x, level=depth - (budget[1] + 1), slots=slots)
+    pt = cc.MakeCKKSPackedPlaintext(x, level=depth - budget[1], slots=slots)
     ct = cc.Encrypt(keys.publicKey, pt)
 
     # One function, including the refresh.

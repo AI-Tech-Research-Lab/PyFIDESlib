@@ -85,8 +85,8 @@ def dec(c, n=4):
 
 
 # Encrypt at the bootstrap input level instead of evaluating a long multiplication chain.
-# StC-first needs LEVEL_BUDGET[1] levels for its initial SlotsToCoeffs, plus overhead.
-input_level = DEPTH + 1 - (LEVEL_BUDGET[1] + 2) if args.stc_first else DEPTH - 1
+# StC-first needs LEVEL_BUDGET[1] levels for its initial SlotsToCoeffs.
+input_level = DEPTH - LEVEL_BUDGET[1] if args.stc_first else DEPTH - 1
 pt = cc.MakeCKKSPackedPlaintext(x, 1, input_level, SLOTS)
 ct = cc.Encrypt(keys.publicKey, pt)
 print(f"\nciphertext is at level {ct.GetLevel()} of {DEPTH}: "

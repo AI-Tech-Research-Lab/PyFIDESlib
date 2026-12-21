@@ -64,11 +64,15 @@ def check(cc, keys, ct, expected):
 
 
 def series(coefficients, x):
-    return [2 * sum(c * cmath.exp(1j * math.pi * j * v.real)
-                    for j, c in enumerate(coefficients)).real for v in x]
+    def evaluate(value):
+        return 2 * sum(c * cmath.exp(1j * math.pi * j * value)
+                       for j, c in enumerate(coefficients)).real
+
+    return [complex(evaluate(v.real), evaluate(v.imag)) if isinstance(v, complex)
+            else evaluate(v) for v in x]
 
 
-def numerical_case(scaling, distribution, packing):
+def numerical_case(scaling, distribution, packing, *, cpu_only=False):
     slots = 2048 if packing == "full" else 8
     budget = [1, 1] if packing == "full" else [3, 2]
     cc, depth = context(scaling, distribution, slots=slots, budget=budget,
@@ -80,8 +84,8 @@ def numerical_case(scaling, distribution, packing):
     cc.EvalBootstrapKeyGen(keys.secretKey, slots)
     x = [-0.45, -0.3, -0.15, 0.0, 0.1, 0.2, 0.35, 0.45]
     if packing == "complex":
-        x = [v + 0.1j for v in x]
-    level = depth - (budget[1] + 1)
+        x = [complex(v, w) for v, w in zip(x, reversed(x))]
+    level = depth - budget[1] + (scaling == "FLEXIBLEAUTOEXT")
     ct = cc.Encrypt(keys.publicKey, cc.MakeCKKSPackedPlaintext(x, level=level, slots=slots))
     with tempfile.TemporaryDirectory() as temp:
         def snapshot(ciphertext):
@@ -108,6 +112,8 @@ def numerical_case(scaling, distribution, packing):
             check(cc, keys, out, series(coefficients, x))
             references.append(snapshot(out))
         assert snapshot(ct) == original
+        if cpu_only:
+            return
         cc.SetDevices(DEVICES)
         cc.SetBootstrapCache(0)
         cc.SetRotationKeyCache(0)
@@ -139,10 +145,13 @@ def numerical_case(scaling, distribution, packing):
 
 
 class FunctionalBootstrapTest(unittest.TestCase):
+    def test_complex_cpu(self):
+        numerical_case("FLEXIBLEAUTO", "HYBRID_TERNARY", "complex", cpu_only=True)
+
     def test_cpu_gpu_parity(self):
         cases = [(s, "SPARSE_ENCAPSULATED", "sparse") for s in
                  ("FLEXIBLEAUTO", "FLEXIBLEAUTOEXT", "FIXEDAUTO", "FIXEDMANUAL")]
-        cases += [("FLEXIBLEAUTO", d, "sparse") for d in ("UNIFORM_TERNARY", "SPARSE_TERNARY")]
+        cases += [("FLEXIBLEAUTO", d, "sparse") for d in ("UNIFORM_TERNARY", "SPARSE_TERNARY", "HYBRID_TERNARY")]
         cases += [("FLEXIBLEAUTO", "SPARSE_ENCAPSULATED", p) for p in ("full", "complex")]
         for case in cases:
             with self.subTest(case=case):

@@ -61,7 +61,7 @@ def load_profiles(path):
     if "large_digits" in p and (type(p["large_digits"]) is not int or p["large_digits"] < 0):
         raise ValueError(f"{path}: large_digits must be a nonnegative integer (0 selects automatic)")
     if "secret_key_dist" in p and p["secret_key_dist"] not in (
-            "SPARSE_ENCAPSULATED", "SPARSE_TERNARY", "UNIFORM_TERNARY"):
+            "SPARSE_ENCAPSULATED", "SPARSE_TERNARY", "UNIFORM_TERNARY", "HYBRID_TERNARY"):
         raise ValueError(f"{path}: unsupported bootstrap secret_key_dist")
     for field in ("at_levels", "fe_fbt_at_levels"):
         if field not in p:
@@ -102,9 +102,9 @@ def cases(profiles, memory_only, add_only=False):
             if not memory_only:
                 groups.append("bootstrap")
         if not (add_only or memory_only):
-            # FLEXIBLEAUTOEXT reserves one extra tower for StC-first FE-FBT.
+            # The workers account for the extra FLEXIBLEAUTOEXT tower at encoding.
             stc_budget = min(p["level_budget"][1], max(1, p["slots"].bit_length() - 1))
-            last_fe_level = p["mult_depth"] - stc_budget - 2
+            last_fe_level = p["mult_depth"] - stc_budget
             if last_fe_level < 0:
                 raise ValueError(f"{name}: insufficient depth for FE-FBT input")
             for level in p.get("fe_fbt_at_levels", [last_fe_level]):

@@ -3,9 +3,8 @@ Python bindings for FIDESlib (CKKS on GPU, interoperable with OpenFHE)
 """
 from __future__ import annotations
 import numpy
-import os
 import typing
-__all__: list[str] = ['ADVANCEDSHE', 'BINARY', 'CCParams', 'CKKSDataType', 'COMPLEX', 'CacheMemoryStats', 'Ciphertext', 'CryptoContext', 'ExecutionScope', 'FHE', 'FIXEDAUTO', 'FIXEDMANUAL', 'FLEXIBLEAUTO', 'FLEXIBLEAUTOEXT', 'GAUSSIAN', 'GenCryptoContext', 'GetChebyshevCoefficients', 'GetGPUMemoryPoolStats', 'HEStd_128_classic', 'HEStd_128_quantum', 'HEStd_192_classic', 'HEStd_192_quantum', 'HEStd_256_classic', 'HEStd_256_quantum', 'HEStd_NotSet', 'HYBRID', 'JSON', 'KEYSWITCH', 'KeyPair', 'KeySwitchTechnique', 'LEVELEDSHE', 'MULTIPARTY', 'MemoryPlannerStats', 'MemoryStats', 'NvtxLifetimesEnabled', 'PKE', 'PKESchemeFeature', 'PRE', 'Plaintext', 'PlannerCounters', 'PlannerMode', 'PlannerOptions', 'PrivateKey', 'PublicKey', 'REAL', 'SCHEMESWITCH', 'SPARSE_ENCAPSULATED', 'SPARSE_TERNARY', 'ScalingTechnique', 'SecretKeyDist', 'SecurityLevel', 'SerType', 'SerializeToFile', 'SeriesPowers', 'UNIFORM_TERNARY', 'accumulate_rotation_indices', 'convolution_rotation_indices']
+__all__: list[str] = ['ADVANCEDSHE', 'BINARY', 'CCParams', 'CKKSDataType', 'COMPLEX', 'Ciphertext', 'CryptoContext', 'FHE', 'FIXEDAUTO', 'FIXEDMANUAL', 'FLEXIBLEAUTO', 'FLEXIBLEAUTOEXT', 'GAUSSIAN', 'GenCryptoContext', 'GetChebyshevCoefficients', 'GetGPUMemoryPoolStats', 'HEORG24_128', 'HEORG24_192', 'HEORG24_256', 'HEStd_128_classic', 'HEStd_128_quantum', 'HEStd_192_classic', 'HEStd_192_quantum', 'HEStd_256_classic', 'HEStd_256_quantum', 'HEStd_NotSet', 'HE_SPARSE_H192_128', 'HYBRID', 'HYBRID_TERNARY', 'JSON', 'KEYSWITCH', 'KeyPair', 'KeySwitchTechnique', 'LEVELEDSHE', 'MULTIPARTY', 'NvtxLifetimesEnabled', 'PKE', 'PKESchemeFeature', 'PRE', 'Plaintext', 'PrivateKey', 'PublicKey', 'REAL', 'SCHEMESWITCH', 'SPARSE_ENCAPSULATED', 'SPARSE_TERNARY', 'ScalingTechnique', 'SecretKeyDist', 'SecurityLevel', 'SerType', 'SerializeToFile', 'SeriesPowers', 'UNIFORM_TERNARY', 'accumulate_rotation_indices', 'convolution_rotation_indices']
 class PKESchemeFeature:
     """
     Members:
@@ -223,8 +222,11 @@ class SecretKeyDist:
       SPARSE_TERNARY
 
       SPARSE_ENCAPSULATED
+
+      HYBRID_TERNARY
     """
     GAUSSIAN: typing.ClassVar[SecretKeyDist]
+    HYBRID_TERNARY: typing.ClassVar[SecretKeyDist]
     SPARSE_ENCAPSULATED: typing.ClassVar[SecretKeyDist]
     SPARSE_TERNARY: typing.ClassVar[SecretKeyDist]
     UNIFORM_TERNARY: typing.ClassVar[SecretKeyDist]
@@ -272,7 +274,18 @@ class SecurityLevel:
       HEStd_256_quantum
 
       HEStd_NotSet
+
+      HEORG24_128
+
+      HEORG24_192
+
+      HEORG24_256
+
+      HE_SPARSE_H192_128
     """
+    HEORG24_128: typing.ClassVar[SecurityLevel]
+    HEORG24_192: typing.ClassVar[SecurityLevel]
+    HEORG24_256: typing.ClassVar[SecurityLevel]
     HEStd_128_classic: typing.ClassVar[SecurityLevel]
     HEStd_128_quantum: typing.ClassVar[SecurityLevel]
     HEStd_192_classic: typing.ClassVar[SecurityLevel]
@@ -280,6 +293,7 @@ class SecurityLevel:
     HEStd_256_classic: typing.ClassVar[SecurityLevel]
     HEStd_256_quantum: typing.ClassVar[SecurityLevel]
     HEStd_NotSet: typing.ClassVar[SecurityLevel]
+    HE_SPARSE_H192_128: typing.ClassVar[SecurityLevel]
     __members__: typing.ClassVar[dict[str, SecurityLevel]]
     def __eq__(self, other: typing.Any) -> bool:
         ...
@@ -415,23 +429,15 @@ class CryptoContext:
         """
         Multiplicative depth consumed by FE functional bootstrapping; add levels for subsequent computation.
         """
-    def AbortExecution(self) -> None:
-        ...
     def AccumulateSum(self, ciphertext: Ciphertext, slots: int, stride: int = 1) -> Ciphertext:
         ...
     def AccumulateSumInPlace(self, ciphertext: Ciphertext, slots: int, stride: int = 1) -> None:
         ...
-    def BeginExecution(self, name: str) -> None:
-        ...
-    def BindPlannerCiphertext(self, role: str, ciphertext: Ciphertext) -> None:
-        ...
-    def BindPlannerIntermediate(self, role: str, ciphertext: Ciphertext) -> None:
-        ...
-    def BindPlannerPlaintext(self, role: str, plaintext: Plaintext) -> None:
-        ...
+    def BeginMemoryStep(self, kind: str) -> None:
+        """
+        Begin a repeated step. On one GPU, reuse the previous key and bootstrap access sequence for this kind.
+        """
     def ClearAuxiliaryPolyPool(self) -> None:
-        ...
-    def ClearExecutionPlans(self) -> None:
         ...
     def ConvolutionTransformInPlace(self, ciphertext: Ciphertext, gStep: int, bStep: int, pts: list[Plaintext], indexes: list[int], stride: int = 1, rowSize: int = 0) -> None:
         """
@@ -443,15 +449,9 @@ class CryptoContext:
         """
         Read a host ciphertext bound to this context. The file must use compatible context parameters.
         """
-    def DisableMemoryPlanner(self) -> None:
-        ...
     def Enable(self, feature: PKESchemeFeature) -> None:
         ...
-    def EnableMemoryPlanner(self, mode: PlannerMode = PlannerMode.Prefetch, options: PlannerOptions | None = None) -> None:
-        ...
     def Encrypt(self, publicKey: PublicKey, plaintext: Plaintext) -> Ciphertext:
-        ...
-    def EndExecution(self) -> None:
         ...
     @typing.overload
     def EvalAdd(self, arg0: Ciphertext, arg1: Ciphertext) -> Ciphertext:
@@ -513,7 +513,7 @@ class CryptoContext:
         """
     def EvalFEFuncBootstrap(self, ciphertext: Ciphertext, coefficients: list[complex]) -> Ciphertext:
         """
-        Refresh and evaluate Fourier-extension coefficients (c_0 first) on slots in [-1/2, 1/2). Preserves the input and returns real function values on CPU or GPU.
+        Refresh and evaluate Fourier-extension coefficients (c_0 first) on slots in [-1/2, 1/2). Preserves the input. COMPLEX evaluates the real and imaginary parts independently.
         """
     def EvalFEFuncBootstrapPrecompute(self, ciphertext: Ciphertext, coefficients: list[complex]) -> SeriesPowers:
         """
@@ -521,7 +521,7 @@ class CryptoContext:
         """
     def EvalFEFuncBootstrapSetup(self, levelBudget: list[int] = [5, 4], dim1: list[int] = [0, 0], slots: int = 0) -> None:
         """
-        Precompute FE functional bootstrapping before LoadContext. Requires HYBRID and FirstModSize == ScalingModSize + 1; reserves the bootstrap mode for this slot count.
+        Precompute FE functional bootstrapping before LoadContext. Requires HYBRID and FirstModSize == ScalingModSize + 1; can share a slot count with standard bootstrapping.
         """
     def EvalFEFuncBootstrapWithPrecomp(self, powers: SeriesPowers, coefficients: list[complex]) -> Ciphertext:
         """
@@ -635,16 +635,6 @@ class CryptoContext:
         """
         Generate the rotation keys of EvalSumRows(ct, rowSize) (OpenFHE's EvalSumRowsKeyGen). Returns nothing: the keys stay in the context. subringDim must be 0 or the cyclotomic order.
         """
-    def Execution(self, name: str) -> ExecutionScope:
-        """
-        Record or replay a segment. An exception discards the partial trace.
-        """
-    @typing.overload
-    def ExportExecutionTrace(self, name: str, path: str) -> None:
-        ...
-    @typing.overload
-    def ExportExecutionTrace(self, name: str, path: os.PathLike) -> None:
-        ...
     def GetAuxiliaryPolyPoolSize(self) -> int:
         ...
     def GetBootstrapCache(self) -> int | None:
@@ -657,34 +647,44 @@ class CryptoContext:
         ...
     def GetCiphertextCacheResidentBytes(self) -> int:
         ...
+    def GetCiphertextTransferStats(self) -> list[float]:
+        """
+        Offloads, offload seconds, reloads, reload seconds, offloaded bytes.
+        """
     def GetCyclotomicOrder(self) -> int:
         ...
     def GetDeviceObjectCounts(self) -> dict:
         ...
     def GetGPUPlaintextEncoding(self) -> bool:
         ...
-    def GetMemoryPlannerStats(self, name: str) -> MemoryPlannerStats:
-        ...
-    def GetMemoryStats(self) -> MemoryStats:
+    def GetMemoryScheduleStats(self) -> list[float]:
         """
-        Snapshot of cache, transfer and allocator statistics on one GPU.
+        Cumulative accesses, in-order accesses, key and group prefetches, prefetch evictions, allocator evictions.
         """
     def GetPlaintextCache(self) -> int | None:
         ...
     def GetPlaintextCacheResidentBytes(self) -> int:
         ...
+    def GetPlaintextLoadedBytes(self) -> int:
+        ...
+    def GetPlaintextReloadedBytes(self) -> int:
+        ...
     def GetRingDimension(self) -> int:
         ...
     def GetRotationKeyCache(self) -> int | None:
         ...
-    def GetRotationKeyCacheInFlightBytes(self) -> int:
-        ...
     def GetRotationKeyCacheResidentBytes(self) -> int:
         ...
+    def GetRotationKeyLoadStats(self) -> list[float]:
+        """
+        Synchronous loads, load seconds, prefetches, wait seconds, synchronously loaded bytes.
+        """
     def GetVRAMBudget(self) -> int | None:
         ...
-    def GetVRAMSafetyMargin(self) -> int:
-        ...
+    def GetVRAMStats(self) -> list[int]:
+        """
+        First GPU in bytes: allocator budget, reserved, peak reserved, idle pool memory.
+        """
     def IsRotationKeyResident(self, index: int) -> bool:
         ...
     def KeyGen(self) -> KeyPair:
@@ -703,6 +703,10 @@ class CryptoContext:
         ...
     def MakeCKKSPackedPlaintextF64(self, value: numpy.ndarray[typing.Any, numpy.dtype[numpy.float64]], noiseScaleDeg: int = 1, level: int = 0, slots: int = 0) -> Plaintext:
         ...
+    def MakeRoomForRotations(self, ciphertext: Ciphertext, indices: list[int], normalize: bool = True) -> None:
+        """
+        Load the input and make room for a hoisted rotation batch. EvalFastRotation does this automatically.
+        """
     def MultByMonomial(self, ciphertext: Ciphertext, power: int) -> Ciphertext:
         """
         Multiply a ciphertext by X^power in Z[X]/(X^N + 1), power taken mod 2N. Exact: level, scaling factor and noise are unchanged and no key is needed. With N = GetRingDimension(), power N/2 multiplies every CKKS slot by i and 3N/2 by -i.
@@ -729,9 +733,9 @@ class CryptoContext:
         ...
     def RescaleInPlace(self, arg0: Ciphertext) -> None:
         ...
-    def ResetMemoryStats(self) -> None:
+    def ResetVRAMPeak(self) -> None:
         """
-        Reset peaks and traffic without flushing the caches.
+        Reset the reserved memory peak on each device.
         """
     def SetAutoLoadCiphertexts(self, arg0: bool) -> None:
         ...
@@ -753,345 +757,18 @@ class CryptoContext:
         ...
     def SetRotationKeyCache(self, nbytes: int | None) -> None:
         ...
-    def SetVRAMBudget(self, bytes: int | None, safetyMargin: int = 0) -> None:
-        ...
+    def SetVRAMBudget(self, bytes: int | None) -> None:
+        """
+        Set the soft limit per GPU before LoadContext. None disables the limit.
+        """
     def Synchronize(self) -> None:
         ...
     def TrimGPUMemoryPool(self) -> None:
-        ...
-    def UnbindPlannerOperand(self, role: str) -> None:
         ...
     def UnloadCiphertext(self, ciphertext: Ciphertext) -> None:
         """
         Download the current value to the CPU and release its GPU handle.
         """
-    def execution(self, name: str) -> ExecutionScope:
-        """
-        Alias for Execution.
-        """
-class PlannerMode:
-    """
-    Members:
-
-      Trace
-
-      NextUse
-
-      Prefetch
-    """
-    NextUse: typing.ClassVar[PlannerMode]
-    Prefetch: typing.ClassVar[PlannerMode]
-    Trace: typing.ClassVar[PlannerMode]
-    __members__: typing.ClassVar[dict[str, PlannerMode]]
-    def __eq__(self, other: typing.Any) -> bool:
-        ...
-    def __getstate__(self) -> int:
-        ...
-    def __hash__(self) -> int:
-        ...
-    def __index__(self) -> int:
-        ...
-    def __init__(self, value: int) -> None:
-        ...
-    def __int__(self) -> int:
-        ...
-    def __ne__(self, other: typing.Any) -> bool:
-        ...
-    def __repr__(self) -> str:
-        ...
-    def __setstate__(self, state: int) -> None:
-        ...
-    def __str__(self) -> str:
-        ...
-    @property
-    def name(self) -> str:
-        ...
-    @property
-    def value(self) -> int:
-        ...
-class PlannerOptions:
-    """
-    Prefetch limits in graph steps and bytes. Options are copied on enable.
-    """
-    autoBindOperands: bool
-    bootstrapBlocks: bool
-    ciphertexts: bool
-    lookahead: int
-    maxInFlightBytes: int
-    maxPinnedBytes: int
-    plaintexts: bool
-    profileWorkspace: bool
-    reuseWorkspace: bool
-    rotationKeys: bool
-    def __init__(self, *, lookahead: int = 18446744073709551615, maxInFlightBytes: int = 18446744073709551615, rotationKeys: bool = True, bootstrapBlocks: bool = True, plaintexts: bool = True, ciphertexts: bool = True, maxPinnedBytes: int = 268435456, profileWorkspace: bool = False, reuseWorkspace: bool = True, autoBindOperands: bool = True) -> None:
-        ...
-class CacheMemoryStats:
-    @property
-    def budgetExcess(self) -> int:
-        ...
-    @property
-    def d2hBytes(self) -> int:
-        ...
-    @property
-    def d2hTransfers(self) -> int:
-        ...
-    @property
-    def h2dBytes(self) -> int:
-        ...
-    @property
-    def h2dTransfers(self) -> int:
-        ...
-    @property
-    def hostSnapshotBytes(self) -> int:
-        ...
-    @property
-    def limitBytes(self) -> int | None:
-        ...
-    @property
-    def pinnedBytes(self) -> int:
-        ...
-    @property
-    def pinnedHostBytes(self) -> int:
-        ...
-    @property
-    def prefetches(self) -> int:
-        ...
-    @property
-    def residentBytes(self) -> int:
-        ...
-    @property
-    def unevictableBytes(self) -> int:
-        ...
-class MemoryStats:
-    @property
-    def allocatorLiveBytes(self) -> int:
-        ...
-    @property
-    def auxiliaryPoolBytes(self) -> int:
-        ...
-    @property
-    def bootstrap(self) -> CacheMemoryStats:
-        ...
-    @property
-    def budgetBytes(self) -> int | None:
-        ...
-    @property
-    def budgetExcess(self) -> int:
-        ...
-    @property
-    def ciphertexts(self) -> CacheMemoryStats:
-        ...
-    @property
-    def d2hBytes(self) -> int:
-        ...
-    @property
-    def d2hTransfers(self) -> int:
-        ...
-    @property
-    def fixedBytes(self) -> int:
-        ...
-    @property
-    def h2dBytes(self) -> int:
-        ...
-    @property
-    def h2dTransfers(self) -> int:
-        ...
-    @property
-    def hostSnapshotBytes(self) -> int:
-        ...
-    @property
-    def maxAdmissionShortfallBytes(self) -> int:
-        ...
-    @property
-    def overBudgetOperations(self) -> int:
-        ...
-    @property
-    def peakBudgetExcess(self) -> int:
-        ...
-    @property
-    def peakExcessEntryBytes(self) -> int:
-        ...
-    @property
-    def peakExcessFixedBytes(self) -> int:
-        ...
-    @property
-    def peakExcessGrowthBytes(self) -> int:
-        ...
-    @property
-    def peakExcessOperation(self) -> str:
-        ...
-    @property
-    def peakExcessTemporaryBytes(self) -> int:
-        ...
-    @property
-    def peakOperation(self) -> str:
-        ...
-    @property
-    def peakTemporaryBytes(self) -> int:
-        ...
-    @property
-    def peakTrackedBytes(self) -> int:
-        ...
-    @property
-    def peakWorkingSetBytes(self) -> int:
-        ...
-    @property
-    def pinnedHostBytes(self) -> int:
-        ...
-    @property
-    def plaintexts(self) -> CacheMemoryStats:
-        ...
-    @property
-    def residentBytes(self) -> int:
-        ...
-    @property
-    def rotationKeys(self) -> CacheMemoryStats:
-        ...
-    @property
-    def safetyMarginBytes(self) -> int:
-        ...
-    @property
-    def slabIdleBytes(self) -> int:
-        ...
-    @property
-    def slabReservedBytes(self) -> int:
-        ...
-    @property
-    def stagingHostBytes(self) -> int:
-        ...
-    @property
-    def trackedBytes(self) -> int:
-        ...
-    @property
-    def workingSetOperation(self) -> str:
-        ...
-class PlannerCounters:
-    @property
-    def asyncOffloads(self) -> int:
-        ...
-    @property
-    def bootstrapPrefetches(self) -> int:
-        ...
-    @property
-    def budgetSkips(self) -> int:
-        ...
-    @property
-    def ciphertextPrefetches(self) -> int:
-        ...
-    @property
-    def downloadedBytes(self) -> int:
-        ...
-    @property
-    def evictions(self) -> int:
-        ...
-    @property
-    def globalEvictions(self) -> int:
-        ...
-    @property
-    def hits(self) -> int:
-        ...
-    @property
-    def latePrefetches(self) -> int:
-        ...
-    @property
-    def loadedBytes(self) -> int:
-        ...
-    @property
-    def loads(self) -> int:
-        ...
-    @property
-    def pendingRequests(self) -> int:
-        ...
-    @property
-    def plaintextPrefetches(self) -> int:
-        ...
-    @property
-    def prefetchedBytes(self) -> int:
-        ...
-    @property
-    def prefetches(self) -> int:
-        ...
-    @property
-    def readerStreamWaits(self) -> int:
-        ...
-    @property
-    def readyPrefetches(self) -> int:
-        ...
-    @property
-    def requests(self) -> int:
-        ...
-    @property
-    def rotationPrefetches(self) -> int:
-        ...
-    @property
-    def synchronizedEvictions(self) -> int:
-        ...
-    @property
-    def transferHostWaits(self) -> int:
-        ...
-    @property
-    def unusedBytes(self) -> int:
-        ...
-    @property
-    def unusedPrefetches(self) -> int:
-        ...
-    @property
-    def workspaceAllocations(self) -> int:
-        ...
-    @property
-    def workspaceReuses(self) -> int:
-        ...
-class MemoryPlannerStats:
-    @property
-    def complete(self) -> bool:
-        ...
-    @property
-    def divergences(self) -> int:
-        ...
-    @property
-    def effectiveMode(self) -> PlannerMode:
-        ...
-    @property
-    def executions(self) -> int:
-        ...
-    @property
-    def fallback(self) -> str:
-        ...
-    @property
-    def generation(self) -> int:
-        ...
-    @property
-    def last(self) -> PlannerCounters:
-        ...
-    @property
-    def peakBudgetExcess(self) -> int:
-        ...
-    @property
-    def peakInFlightBytes(self) -> int:
-        ...
-    @property
-    def peakPlannedBytes(self) -> int:
-        ...
-    @property
-    def peakWorkspaceBytes(self) -> int:
-        ...
-    @property
-    def replayed(self) -> bool:
-        ...
-    @property
-    def reusedTransferPlan(self) -> bool:
-        ...
-    @property
-    def total(self) -> PlannerCounters:
-        ...
-    @property
-    def unmanagedBytes(self) -> int:
-        ...
-class ExecutionScope:
-    def __enter__(self) -> ExecutionScope:
-        ...
-    def __exit__(self, exc_type: typing.Any, exc_value: typing.Any, traceback: typing.Any) -> None:
-        ...
 def GenCryptoContext(params: CCParams) -> CryptoContext:
     ...
 def GetChebyshevCoefficients(func: typing.Callable, a: float, b: float, degree: int) -> list[float]:
@@ -1125,6 +802,9 @@ FIXEDMANUAL: ScalingTechnique
 FLEXIBLEAUTO: ScalingTechnique
 FLEXIBLEAUTOEXT: ScalingTechnique
 GAUSSIAN: SecretKeyDist
+HEORG24_128: SecurityLevel
+HEORG24_192: SecurityLevel
+HEORG24_256: SecurityLevel
 HEStd_128_classic: SecurityLevel
 HEStd_128_quantum: SecurityLevel
 HEStd_192_classic: SecurityLevel
@@ -1132,7 +812,9 @@ HEStd_192_quantum: SecurityLevel
 HEStd_256_classic: SecurityLevel
 HEStd_256_quantum: SecurityLevel
 HEStd_NotSet: SecurityLevel
+HE_SPARSE_H192_128: SecurityLevel
 HYBRID: KeySwitchTechnique
+HYBRID_TERNARY: SecretKeyDist
 JSON: SerType
 KEYSWITCH: PKESchemeFeature
 LEVELEDSHE: PKESchemeFeature

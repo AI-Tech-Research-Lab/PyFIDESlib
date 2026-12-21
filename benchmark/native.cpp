@@ -34,6 +34,7 @@ int main(int argc, char** argv) try {
     if (dist == "SPARSE_ENCAPSULATED") p.SetSecretKeyDist(SPARSE_ENCAPSULATED);
     else if (dist == "SPARSE_TERNARY") p.SetSecretKeyDist(SPARSE_TERNARY);
     else if (dist == "UNIFORM_TERNARY") p.SetSecretKeyDist(UNIFORM_TERNARY);
+    else if (dist == "HYBRID_TERNARY") p.SetSecretKeyDist(HYBRID_TERNARY);
     else if (dist != "default") throw std::invalid_argument("unsupported secret_key_dist");
     p.SetDevices({0});
     auto cc = GenCryptoContext(p);

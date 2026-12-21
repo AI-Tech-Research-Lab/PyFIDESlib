@@ -203,7 +203,7 @@ def bootstrap_case(case):
                        ring=4096, scaling=scaling, bootstrap=True)
     cc.EvalBootstrapSetup(budget, [0, 0], slots, btsfirstboot=stc)
     cc.EvalBootstrapKeyGen(keys.secretKey, slots)
-    level = depth + 1 - (budget[1] + 2 + (scaling == "FLEXIBLEAUTOEXT")) if stc else depth - 1
+    level = depth - budget[1] + (scaling == "FLEXIBLEAUTOEXT") if stc else depth - 1
     x = [0.1 + i / 100 for i in range(8)]
     if is_complex:
         x = [v + (0.02 - i / 100) * 1j for i, v in enumerate(x)]
