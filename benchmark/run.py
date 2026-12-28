@@ -278,7 +278,9 @@ def main():
             if name in profiles:
                 parser.error(f"duplicate profile name {name}")
             profiles[name] = profile
+    # A previous build may have cached development files for another interpreter.
     subprocess.run(["cmake", "-S", ROOT, "-B", BUILD, "-DCMAKE_BUILD_TYPE=Release",
+                    "-UPython_INCLUDE_DIR", "-UPython_LIBRARY",
                     f"-DPython_EXECUTABLE={sys.executable}"], check=True)
     subprocess.run(["cmake", "--build", BUILD, "--target", "_core", "fides_benchmark", "-j4"], check=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=args.device)
